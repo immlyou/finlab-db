@@ -244,6 +244,51 @@ if selected_portfolio != '-- 新建投資組合 --' and selected_portfolio in po
         with col4:
             st.metric('持股數', f'{len(holdings)} 檔')
 
+        # ========== 匯出報告 ==========
+        export_col1, export_col2, export_col3 = st.columns([2, 1, 1])
+
+        with export_col2:
+            if st.button('📄 匯出 PDF 報告', use_container_width=True, key='export_portfolio_pdf'):
+                from core.report_generator import ReportGenerator
+
+                generator = ReportGenerator()
+                html_report = generator.generate_portfolio_html(
+                    portfolio_name=selected_portfolio,
+                    holdings=holdings,
+                    stock_info=stock_info,
+                    close=close,
+                    benchmark=benchmark,
+                )
+
+                st.download_button(
+                    label='下載報告 (HTML)',
+                    data=html_report.encode('utf-8'),
+                    file_name=f'投資組合報告_{selected_portfolio}_{datetime.now().strftime("%Y%m%d")}.html',
+                    mime='text/html',
+                    use_container_width=True,
+                    help='下載 HTML 報告，可在瀏覽器開啟並列印為 PDF',
+                    key='download_portfolio_html'
+                )
+
+        with export_col3:
+            # Excel 匯出
+            from core.report_generator import ReportGenerator as RG
+            rg = RG()
+            excel_data = rg.generate_portfolio_excel(
+                holdings=holdings,
+                stock_info=stock_info,
+                close=close,
+                portfolio_name=selected_portfolio,
+            )
+            st.download_button(
+                label='📊 匯出 Excel',
+                data=excel_data,
+                file_name=f'投資組合_{selected_portfolio}_{datetime.now().strftime("%Y%m%d")}.xlsx',
+                mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                use_container_width=True,
+                key='download_portfolio_excel'
+            )
+
         st.markdown('---')
 
         # ========== 持股佔比 ==========

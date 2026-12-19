@@ -3,7 +3,123 @@
 """
 import pandas as pd
 import numpy as np
-from typing import Optional
+from typing import Optional, Tuple, Dict
+
+
+# ============== 時間框架重採樣 ==============
+
+def resample_ohlcv(
+    open_data: pd.Series,
+    high_data: pd.Series,
+    low_data: pd.Series,
+    close_data: pd.Series,
+    volume_data: Optional[pd.Series] = None,
+    timeframe: str = 'W'
+) -> Dict[str, pd.Series]:
+    """
+    將日線數據重採樣為週線或月線
+
+    Parameters:
+    -----------
+    open_data : pd.Series
+        開盤價序列
+    high_data : pd.Series
+        最高價序列
+    low_data : pd.Series
+        最低價序列
+    close_data : pd.Series
+        收盤價序列
+    volume_data : pd.Series, optional
+        成交量序列
+    timeframe : str
+        目標時間框架:
+        - 'D': 日線 (不做轉換)
+        - 'W': 週線
+        - 'M': 月線
+
+    Returns:
+    --------
+    Dict[str, pd.Series]
+        包含 'open', 'high', 'low', 'close', 'volume' 的字典
+    """
+    if timeframe == 'D':
+        result = {
+            'open': open_data,
+            'high': high_data,
+            'low': low_data,
+            'close': close_data,
+        }
+        if volume_data is not None:
+            result['volume'] = volume_data
+        return result
+
+    # 週線或月線重採樣
+    # 使用新版 pandas resample 規則: W-MON (週線以週一開始), ME (月末)
+    resample_map = {
+        'W': 'W-MON',  # 週線，以週一為週期起始
+        'M': 'ME',     # 月線，月末 (Month End)
+    }
+    resample_rule = resample_map.get(timeframe, timeframe)
+
+    result = {
+        'open': open_data.resample(resample_rule).first(),
+        'high': high_data.resample(resample_rule).max(),
+        'low': low_data.resample(resample_rule).min(),
+        'close': close_data.resample(resample_rule).last(),
+    }
+
+    if volume_data is not None:
+        result['volume'] = volume_data.resample(resample_rule).sum()
+
+    # 移除 NaN 值
+    for key in result:
+        result[key] = result[key].dropna()
+
+    return result
+
+
+def get_timeframe_label(timeframe: str) -> str:
+    """
+    取得時間框架的中文標籤
+
+    Parameters:
+    -----------
+    timeframe : str
+        時間框架代碼 ('D', 'W', 'M')
+
+    Returns:
+    --------
+    str
+        中文標籤
+    """
+    labels = {
+        'D': '日線',
+        'W': '週線',
+        'M': '月線'
+    }
+    return labels.get(timeframe, '日線')
+
+
+def get_ma_periods_for_timeframe(timeframe: str) -> Tuple[int, int, int]:
+    """
+    根據時間框架取得適當的均線週期
+
+    Parameters:
+    -----------
+    timeframe : str
+        時間框架代碼
+
+    Returns:
+    --------
+    Tuple[int, int, int]
+        (短期, 中期, 長期) 均線週期
+    """
+    periods = {
+        'D': (5, 20, 60),    # 日線: 5日、20日、60日
+        'W': (4, 13, 26),    # 週線: 4週、13週、26週 (約1個月、1季、半年)
+        'M': (3, 6, 12),     # 月線: 3個月、6個月、12個月
+    }
+    return periods.get(timeframe, (5, 20, 60))
 
 
 # ============== 技術指標 ==============
@@ -646,3 +762,21 @@ def psar(high: pd.DataFrame, low: pd.DataFrame,
         result[col] = psar_values
 
     return result
+
+
+# ============== 別名 (向後相容) ==============
+# 提供 calculate_ 前綴的別名，方便其他模組導入
+
+calculate_sma = sma
+calculate_ema = ema
+calculate_rsi = rsi
+calculate_macd = macd
+calculate_bollinger_bands = bollinger_bands
+calculate_atr = atr
+calculate_kdj = kdj
+calculate_bias = bias
+calculate_williams_r = williams_r
+calculate_cci = cci
+calculate_adx = adx
+calculate_mfi = mfi
+calculate_psar = psar

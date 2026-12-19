@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 from core.data_loader import get_loader, get_active_stocks
 from core.risk import RiskAnalyzer, calculate_portfolio_var, stress_test, monte_carlo_simulation
 from app.components.sidebar import render_sidebar_mini
+from app.components.error_handler import show_error, safe_execute, create_error_boundary
 
 st.set_page_config(page_title='風險分析', page_icon='⚠️', layout='wide')
 
@@ -35,7 +36,7 @@ def load_data():
 try:
     data = load_data()
 except Exception as e:
-    st.error(f'載入數據失敗: {e}')
+    show_error(e, title='載入數據失敗', suggestion='請檢查資料來源是否正常，或嘗試重新整理頁面')
     st.stop()
 
 # ========== 分析模式選擇 ==========
@@ -230,58 +231,60 @@ if selected_stocks and weights:
         import plotly.graph_objects as go
         from plotly.subplots import make_subplots
 
-        # 正規化基準
-        benchmark_normalized = benchmark_period / benchmark_period.iloc[0]
+        with create_error_boundary('投資組合走勢圖'):
+            # 正規化基準
+            benchmark_normalized = benchmark_period / benchmark_period.iloc[0]
 
-        fig = go.Figure()
-        fig.add_trace(go.Scatter(
-            x=portfolio_value.index,
-            y=portfolio_value.values,
-            name='投資組合',
-            line=dict(color='blue', width=2),
-        ))
-        fig.add_trace(go.Scatter(
-            x=benchmark_normalized.index,
-            y=benchmark_normalized.values,
-            name='大盤指數',
-            line=dict(color='gray', width=1, dash='dash'),
-        ))
+            fig = go.Figure()
+            fig.add_trace(go.Scatter(
+                x=portfolio_value.index,
+                y=portfolio_value.values,
+                name='投資組合',
+                line=dict(color='blue', width=2),
+            ))
+            fig.add_trace(go.Scatter(
+                x=benchmark_normalized.index,
+                y=benchmark_normalized.values,
+                name='大盤指數',
+                line=dict(color='gray', width=1, dash='dash'),
+            ))
 
-        fig.update_layout(
-            title='投資組合 vs 大盤',
-            xaxis_title='日期',
-            yaxis_title='累積報酬 (初始=1)',
-            hovermode='x unified',
-            height=400,
-        )
+            fig.update_layout(
+                title='投資組合 vs 大盤',
+                xaxis_title='日期',
+                yaxis_title='累積報酬 (初始=1)',
+                hovermode='x unified',
+                height=400,
+            )
 
-        st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, use_container_width=True)
 
         # 回撤分析
         st.markdown('### 📉 回撤分析')
 
-        drawdown = (portfolio_value - portfolio_value.cummax()) / portfolio_value.cummax()
+        with create_error_boundary('回撤分析圖'):
+            drawdown = (portfolio_value - portfolio_value.cummax()) / portfolio_value.cummax()
 
-        fig_dd = go.Figure()
-        fig_dd.add_trace(go.Scatter(
-            x=drawdown.index,
-            y=drawdown.values * 100,
-            fill='tozeroy',
-            name='回撤',
-            line=dict(color='red'),
-        ))
+            fig_dd = go.Figure()
+            fig_dd.add_trace(go.Scatter(
+                x=drawdown.index,
+                y=drawdown.values * 100,
+                fill='tozeroy',
+                name='回撤',
+                line=dict(color='red'),
+            ))
 
-        fig_dd.update_layout(
-            title='歷史回撤',
-            xaxis_title='日期',
-            yaxis_title='回撤 (%)',
-            height=300,
-        )
+            fig_dd.update_layout(
+                title='歷史回撤',
+                xaxis_title='日期',
+                yaxis_title='回撤 (%)',
+                height=300,
+            )
 
-        st.plotly_chart(fig_dd, use_container_width=True)
+            st.plotly_chart(fig_dd, use_container_width=True)
 
-        if peak_date and trough_date:
-            st.caption(f'最大回撤發生於 {peak_date.strftime("%Y-%m-%d")} 至 {trough_date.strftime("%Y-%m-%d")}')
+            if peak_date and trough_date:
+                st.caption(f'最大回撤發生於 {peak_date.strftime("%Y-%m-%d")} 至 {trough_date.strftime("%Y-%m-%d")}')
 
         # 壓力測試
         st.markdown('### 🔥 壓力測試')
@@ -314,59 +317,60 @@ if selected_stocks and weights:
         # 蒙地卡羅模擬
         st.markdown('### 🎲 蒙地卡羅模擬（未來 252 交易日）')
 
-        with st.spinner('執行蒙地卡羅模擬...'):
-            simulations = monte_carlo_simulation(
-                portfolio_returns,
-                days=252,
-                simulations=500,
-                initial_value=1.0,
-            )
-
-            # 計算統計
-            final_values = simulations.iloc[-1]
-            percentiles = [5, 25, 50, 75, 95]
-            percentile_values = np.percentile(final_values, percentiles)
-
-            sim_col1, sim_col2 = st.columns(2)
-
-            with sim_col1:
-                st.markdown('**模擬結果分佈**')
-                percentile_df = pd.DataFrame({
-                    '百分位': [f'{p}%' for p in percentiles],
-                    '預期報酬': [f'{(v - 1) * 100:+.1f}%' for v in percentile_values],
-                })
-                st.dataframe(percentile_df, use_container_width=True, hide_index=True)
-
-            with sim_col2:
-                st.markdown('**模擬走勢圖**')
-
-                fig_mc = go.Figure()
-
-                # 畫出部分模擬路徑
-                for i in range(min(50, len(simulations.columns))):
-                    fig_mc.add_trace(go.Scatter(
-                        y=simulations.iloc[:, i].values,
-                        mode='lines',
-                        line=dict(width=0.5, color='lightblue'),
-                        showlegend=False,
-                    ))
-
-                # 畫出中位數
-                median_path = simulations.median(axis=1)
-                fig_mc.add_trace(go.Scatter(
-                    y=median_path.values,
-                    mode='lines',
-                    line=dict(width=2, color='blue'),
-                    name='中位數',
-                ))
-
-                fig_mc.update_layout(
-                    xaxis_title='交易日',
-                    yaxis_title='投資組合價值',
-                    height=300,
+        with create_error_boundary('蒙地卡羅模擬'):
+            with st.spinner('執行蒙地卡羅模擬...'):
+                simulations = monte_carlo_simulation(
+                    portfolio_returns,
+                    days=252,
+                    simulations=500,
+                    initial_value=1.0,
                 )
 
-                st.plotly_chart(fig_mc, use_container_width=True)
+                # 計算統計
+                final_values = simulations.iloc[-1]
+                percentiles = [5, 25, 50, 75, 95]
+                percentile_values = np.percentile(final_values, percentiles)
+
+                sim_col1, sim_col2 = st.columns(2)
+
+                with sim_col1:
+                    st.markdown('**模擬結果分佈**')
+                    percentile_df = pd.DataFrame({
+                        '百分位': [f'{p}%' for p in percentiles],
+                        '預期報酬': [f'{(v - 1) * 100:+.1f}%' for v in percentile_values],
+                    })
+                    st.dataframe(percentile_df, use_container_width=True, hide_index=True)
+
+                with sim_col2:
+                    st.markdown('**模擬走勢圖**')
+
+                    fig_mc = go.Figure()
+
+                    # 畫出部分模擬路徑
+                    for i in range(min(50, len(simulations.columns))):
+                        fig_mc.add_trace(go.Scatter(
+                            y=simulations.iloc[:, i].values,
+                            mode='lines',
+                            line=dict(width=0.5, color='lightblue'),
+                            showlegend=False,
+                        ))
+
+                    # 畫出中位數
+                    median_path = simulations.median(axis=1)
+                    fig_mc.add_trace(go.Scatter(
+                        y=median_path.values,
+                        mode='lines',
+                        line=dict(width=2, color='blue'),
+                        name='中位數',
+                    ))
+
+                    fig_mc.update_layout(
+                        xaxis_title='交易日',
+                        yaxis_title='投資組合價值',
+                        height=300,
+                    )
+
+                    st.plotly_chart(fig_mc, use_container_width=True)
 
     else:
         st.warning('所選股票無可用數據')

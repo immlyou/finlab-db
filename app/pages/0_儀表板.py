@@ -1,5 +1,11 @@
+# -*- coding: utf-8 -*-
 """
-績效儀表板 - 系統總覽
+投資組合儀表板 - 專注於個人投資組合績效追蹤
+
+首頁已提供市場總覽，此頁面聚焦於：
+- 投資組合損益追蹤
+- 持股明細與報酬分析
+- 選股結果追蹤
 """
 import streamlit as st
 import pandas as pd
@@ -8,24 +14,36 @@ import json
 import sys
 from pathlib import Path
 from datetime import datetime, timedelta
+import plotly.graph_objects as go
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
-from core.data_loader import get_loader, get_data_summary, load_benchmark, get_active_stocks
-from core.risk import RiskAnalyzer
-from app.components.sidebar import render_sidebar_mini
+from config import STREAMLIT_CONFIG
+from core.data_loader import get_loader, get_data_summary
+from core.cache_warmer import warmup_on_startup, is_cache_warm
+from app.components.sidebar import render_sidebar
+from app.components.error_handler import show_error, safe_execute, create_error_boundary
+from app.components.session_manager import init_session_state
 
-st.set_page_config(page_title='儀表板', page_icon='📊', layout='wide')
+st.set_page_config(
+    page_title=f"{STREAMLIT_CONFIG['page_title']} - 投資組合",
+    page_icon=STREAMLIT_CONFIG['page_icon'],
+    layout='wide',
+)
+
+# 初始化 Session State
+init_session_state()
+
+# 快取預熱 (僅首次載入)
+if not is_cache_warm():
+    warmup_on_startup(show_progress=True)
 
 # 渲染側邊欄
-render_sidebar_mini(current_page='dashboard')
+render_sidebar(current_page='dashboard')
 
-st.title('📊 績效儀表板')
-st.markdown('系統總覽與關鍵指標')
-st.markdown('---')
 
-# 載入數據
-@st.cache_data(ttl=3600, show_spinner='載入數據中...')
+# 資料載入函數
+@st.cache_data(ttl=300)
 def load_dashboard_data():
     loader = get_loader()
     return {
@@ -34,8 +52,11 @@ def load_dashboard_data():
         'stock_info': loader.get_stock_info(),
     }
 
-# 載入投資組合
+
 PORTFOLIO_FILE = Path(__file__).parent.parent.parent / 'data' / 'portfolios.json'
+SCREENING_FILE = Path(__file__).parent.parent.parent / 'data' / 'latest_screening.json'
+ALERTS_FILE = Path(__file__).parent.parent.parent / 'data' / 'alerts.json'
+
 
 def load_portfolios():
     if PORTFOLIO_FILE.exists():
@@ -43,8 +64,6 @@ def load_portfolios():
             return json.load(f)
     return {}
 
-# 載入選股結果
-SCREENING_FILE = Path(__file__).parent.parent.parent / 'data' / 'latest_screening.json'
 
 def load_latest_screening():
     if SCREENING_FILE.exists():
@@ -52,8 +71,6 @@ def load_latest_screening():
             return json.load(f)
     return None
 
-# 載入警報
-ALERTS_FILE = Path(__file__).parent.parent.parent / 'data' / 'alerts.json'
 
 def load_alerts():
     if ALERTS_FILE.exists():
@@ -61,6 +78,20 @@ def load_alerts():
             return json.load(f)
     return {'alerts': []}
 
+
+# ========== 頁面標題 ==========
+title_col1, title_col2 = st.columns([4, 1])
+
+with title_col1:
+    st.title('💼 投資組合儀表板')
+    st.caption('個人持股績效追蹤與分析')
+
+with title_col2:
+    if st.button('🔄 重新整理', use_container_width=True):
+        st.cache_data.clear()
+        st.rerun()
+
+# 載入資料
 try:
     data = load_dashboard_data()
     close = data['close']
@@ -74,311 +105,225 @@ portfolios = load_portfolios()
 latest_screening = load_latest_screening()
 alerts_data = load_alerts()
 
-# ========== 第一行：關鍵指標卡片 ==========
-st.markdown('### 📈 關鍵指標')
-
-col1, col2, col3, col4 = st.columns(4)
-
-# 大盤指數
-with col1:
-    if len(benchmark) > 0:
-        latest_benchmark = benchmark.iloc[-1]
-        prev_benchmark = benchmark.iloc[-2] if len(benchmark) > 1 else latest_benchmark
-        benchmark_change = ((latest_benchmark / prev_benchmark) - 1) * 100
-
-        st.metric(
-            '大盤指數',
-            f'{latest_benchmark:,.0f}',
-            f'{benchmark_change:+.2f}%',
-            delta_color='normal'
-        )
-
-# 投資組合市值
-with col2:
-    total_portfolio_value = 0
-    total_portfolio_cost = 0
-
-    for portfolio_name, portfolio in portfolios.items():
-        for holding in portfolio.get('holdings', []):
-            stock_id = holding['stock_id']
-            shares = holding['shares']
-            cost_price = holding['cost_price']
-
-            if stock_id in close.columns:
-                latest_price = close[stock_id].dropna().iloc[-1]
-                total_portfolio_value += shares * latest_price
-                total_portfolio_cost += shares * cost_price
-
-    if total_portfolio_cost > 0:
-        portfolio_pnl_pct = (total_portfolio_value / total_portfolio_cost - 1) * 100
-        st.metric(
-            '投資組合市值',
-            f'{total_portfolio_value:,.0f}',
-            f'{portfolio_pnl_pct:+.2f}%',
-            delta_color='normal'
-        )
-    else:
-        st.metric('投資組合市值', '尚無持股', '')
-
-# 本月報酬
-with col3:
-    if len(benchmark) > 20:
-        month_start = benchmark.iloc[-20]
-        month_return = ((latest_benchmark / month_start) - 1) * 100
-        st.metric(
-            '大盤月報酬',
-            f'{month_return:+.2f}%',
-            '近20交易日'
-        )
-    else:
-        st.metric('大盤月報酬', '-', '')
-
-# 最新選股
-with col4:
-    if latest_screening:
-        screening_count = latest_screening.get('count', 0)
-        screening_date = latest_screening.get('date', '')[:10]
-        st.metric(
-            '最新選股',
-            f'{screening_count} 檔',
-            f'{screening_date}'
-        )
-    else:
-        st.metric('最新選股', '尚未執行', '')
-
+# ========== 投資組合總覽 (KPI) ==========
 st.markdown('---')
 
-# ========== 第二行：圖表區 ==========
-chart_col, info_col = st.columns([2, 1])
+# 計算投資組合總值
+total_portfolio_value = 0
+total_portfolio_cost = 0
+all_holdings = []
 
-with chart_col:
-    st.markdown('### 📉 大盤走勢')
+for portfolio_name, portfolio in portfolios.items():
+    for holding in portfolio.get('holdings', []):
+        stock_id = holding['stock_id']
+        shares = holding['shares']
+        cost_price = holding['cost_price']
 
-    import plotly.graph_objects as go
+        if stock_id in close.columns:
+            latest_price = close[stock_id].dropna().iloc[-1]
+            market_value = shares * latest_price
+            cost_value = shares * cost_price
+            pnl = market_value - cost_value
+            pnl_pct = (latest_price / cost_price - 1) * 100
 
-    # 近 60 日大盤走勢
-    recent_benchmark = benchmark.tail(60)
+            total_portfolio_value += market_value
+            total_portfolio_cost += cost_value
 
-    fig = go.Figure()
-
-    fig.add_trace(go.Scatter(
-        x=recent_benchmark.index,
-        y=recent_benchmark.values,
-        mode='lines',
-        name='大盤指數',
-        line=dict(color='#1f77b4', width=2),
-        fill='tozeroy',
-        fillcolor='rgba(31, 119, 180, 0.1)'
-    ))
-
-    # 添加移動平均線
-    ma20 = recent_benchmark.rolling(20).mean()
-    fig.add_trace(go.Scatter(
-        x=ma20.index,
-        y=ma20.values,
-        mode='lines',
-        name='MA20',
-        line=dict(color='orange', width=1, dash='dash'),
-    ))
-
-    fig.update_layout(
-        title='大盤近 60 日走勢',
-        xaxis_title='',
-        yaxis_title='指數',
-        height=350,
-        margin=dict(l=0, r=0, t=40, b=0),
-        hovermode='x unified',
-        showlegend=True,
-        legend=dict(
-            orientation='h',
-            yanchor='bottom',
-            y=1.02,
-            xanchor='right',
-            x=1
-        )
-    )
-
-    st.plotly_chart(fig, use_container_width=True)
-
-with info_col:
-    st.markdown('### 📋 快速資訊')
-
-    # 數據摘要
-    try:
-        summary = get_data_summary()
-        st.markdown(f'''
-        **系統數據**
-        - 活躍股票: {summary.get('total_stocks', '-')} 檔
-        - 交易日數: {summary.get('total_days', '-')} 天
-        - 數據範圍: {summary.get('date_range', '-').split(' ~ ')[1] if '~' in summary.get('date_range', '') else '-'}
-        ''')
-    except:
-        pass
-
-    st.markdown('---')
-
-    # 投資組合摘要
-    st.markdown('**投資組合**')
-    if portfolios:
-        for name, portfolio in list(portfolios.items())[:3]:
-            holdings_count = len(portfolio.get('holdings', []))
-            st.markdown(f'- {name}: {holdings_count} 檔持股')
-    else:
-        st.markdown('- 尚未建立投資組合')
-
-    st.markdown('---')
-
-    # 警報摘要
-    st.markdown('**警報狀態**')
-    active_alerts = [a for a in alerts_data.get('alerts', []) if a.get('enabled', False)]
-    triggered_alerts = [a for a in active_alerts if a.get('triggered', False)]
-    st.markdown(f'- 啟用中: {len(active_alerts)} 個')
-    st.markdown(f'- 已觸發: {len(triggered_alerts)} 個')
-
-st.markdown('---')
-
-# ========== 第三行：持股損益 + 最新選股 ==========
-holdings_col, screening_col = st.columns(2)
-
-with holdings_col:
-    st.markdown('### 💰 持股損益排行')
-
-    all_holdings = []
-    for portfolio_name, portfolio in portfolios.items():
-        for holding in portfolio.get('holdings', []):
-            stock_id = holding['stock_id']
-            shares = holding['shares']
-            cost_price = holding['cost_price']
-
-            if stock_id in close.columns:
-                latest_price = close[stock_id].dropna().iloc[-1]
-                pnl = (latest_price - cost_price) * shares
-                pnl_pct = (latest_price / cost_price - 1) * 100
-
-                info = stock_info[stock_info['stock_id'] == stock_id]
-                name = info['name'].values[0] if len(info) > 0 else stock_id
-
-                all_holdings.append({
-                    '股票': f'{stock_id} {name}',
-                    '損益': pnl,
-                    '報酬率': pnl_pct,
-                    '組合': portfolio_name,
-                })
-
-    if all_holdings:
-        holdings_df = pd.DataFrame(all_holdings)
-        holdings_df = holdings_df.sort_values('損益', ascending=False)
-
-        # 格式化顯示
-        display_df = holdings_df.head(10).copy()
-        display_df['損益'] = display_df['損益'].apply(lambda x: f'{x:+,.0f}')
-        display_df['報酬率'] = display_df['報酬率'].apply(lambda x: f'{x:+.2f}%')
-
-        st.dataframe(display_df, use_container_width=True, hide_index=True)
-    else:
-        st.info('尚無持股資料')
-
-with screening_col:
-    st.markdown('### 🔍 最新選股結果')
-
-    if latest_screening and latest_screening.get('stocks'):
-        screening_stocks = latest_screening['stocks'][:10]
-        screening_df_data = []
-
-        for stock_id in screening_stocks:
             info = stock_info[stock_info['stock_id'] == stock_id]
-            name = info['name'].values[0] if len(info) > 0 else ''
-            category = info['category'].values[0] if len(info) > 0 else ''
+            name = info['name'].values[0] if len(info) > 0 else stock_id
 
-            if stock_id in close.columns:
-                latest_price = close[stock_id].dropna().iloc[-1]
-            else:
-                latest_price = 0
-
-            screening_df_data.append({
-                '代號': stock_id,
-                '名稱': name,
-                '產業': category,
-                '現價': f'{latest_price:.2f}',
+            all_holdings.append({
+                'stock_id': stock_id,
+                'name': name,
+                'portfolio': portfolio_name,
+                'shares': shares,
+                'cost_price': cost_price,
+                'current_price': latest_price,
+                'market_value': market_value,
+                'cost_value': cost_value,
+                'pnl': pnl,
+                'pnl_pct': pnl_pct,
             })
 
-        st.dataframe(pd.DataFrame(screening_df_data), use_container_width=True, hide_index=True)
-        st.caption(f"策略: {latest_screening.get('strategy', '-')} | 日期: {latest_screening.get('date', '-')[:10]}")
+# KPI 卡片
+kpi_col1, kpi_col2, kpi_col3, kpi_col4, kpi_col5 = st.columns(5)
+
+with kpi_col1:
+    st.metric('💰 總市值', f'{total_portfolio_value:,.0f}')
+
+with kpi_col2:
+    st.metric('💵 總成本', f'{total_portfolio_cost:,.0f}')
+
+with kpi_col3:
+    total_pnl = total_portfolio_value - total_portfolio_cost
+    delta_color = 'normal' if total_pnl >= 0 else 'inverse'
+    st.metric('📊 總損益', f'{total_pnl:+,.0f}', delta_color=delta_color)
+
+with kpi_col4:
+    if total_portfolio_cost > 0:
+        total_pnl_pct = (total_portfolio_value / total_portfolio_cost - 1) * 100
+        delta_color = 'normal' if total_pnl_pct >= 0 else 'inverse'
+        st.metric('📈 報酬率', f'{total_pnl_pct:+.2f}%', delta_color=delta_color)
     else:
-        st.info('尚未執行選股，請前往「選股篩選」頁面')
+        st.metric('📈 報酬率', '-')
 
+with kpi_col5:
+    st.metric('📋 持股檔數', f'{len(all_holdings)}')
+
+# ========== 持股明細 + 損益排行 ==========
 st.markdown('---')
 
-# ========== 第四行：市場熱度 ==========
-st.markdown('### 🔥 市場熱度')
+if all_holdings:
+    detail_col, rank_col = st.columns([3, 2])
 
-# 計算各產業今日漲跌幅
-col1, col2 = st.columns(2)
+    with detail_col:
+        st.markdown('##### 📋 持股明細')
 
-with col1:
-    st.markdown('**今日強勢產業 TOP 5**')
+        holdings_df = pd.DataFrame(all_holdings)
+        display_df = holdings_df[['stock_id', 'name', 'portfolio', 'shares', 'cost_price', 'current_price', 'pnl', 'pnl_pct']].copy()
+        display_df.columns = ['代號', '名稱', '組合', '股數', '成本', '現價', '損益', '報酬%']
+        display_df['成本'] = display_df['成本'].apply(lambda x: f'{x:.2f}')
+        display_df['現價'] = display_df['現價'].apply(lambda x: f'{x:.2f}')
+        display_df['損益'] = display_df['損益'].apply(lambda x: f'{x:+,.0f}')
+        display_df['報酬%'] = display_df['報酬%'].apply(lambda x: f'{x:+.2f}%')
 
-    try:
-        # 計算產業漲跌幅
-        industry_returns = {}
+        st.dataframe(display_df, use_container_width=True, hide_index=True, height=350)
 
-        for _, row in stock_info.iterrows():
-            stock_id = row['stock_id']
-            category = row['category']
+    with rank_col:
+        # 獲利排行
+        st.markdown('##### 🔥 獲利 Top 5')
+        sorted_holdings = sorted(all_holdings, key=lambda x: x['pnl'], reverse=True)
+        for h in sorted_holdings[:5]:
+            color = '#ef5350' if h['pnl'] >= 0 else '#26a69a'
+            st.markdown(
+                f"<div style='display:flex;justify-content:space-between;padding:4px 0;font-size:13px'>"
+                f"<span>{h['stock_id']} {h['name'][:4]}</span>"
+                f"<span style='color:{color};font-weight:bold'>{h['pnl']:+,.0f} ({h['pnl_pct']:+.1f}%)</span>"
+                f"</div>",
+                unsafe_allow_html=True
+            )
 
-            if stock_id in close.columns and category:
-                stock_close = close[stock_id].dropna()
-                if len(stock_close) >= 2:
-                    daily_return = (stock_close.iloc[-1] / stock_close.iloc[-2] - 1) * 100
+        st.markdown('')
 
-                    if category not in industry_returns:
-                        industry_returns[category] = []
-                    industry_returns[category].append(daily_return)
+        # 虧損排行
+        st.markdown('##### 💧 虧損 Top 5')
+        for h in sorted_holdings[-5:][::-1]:
+            color = '#ef5350' if h['pnl'] >= 0 else '#26a69a'
+            st.markdown(
+                f"<div style='display:flex;justify-content:space-between;padding:4px 0;font-size:13px'>"
+                f"<span>{h['stock_id']} {h['name'][:4]}</span>"
+                f"<span style='color:{color};font-weight:bold'>{h['pnl']:+,.0f} ({h['pnl_pct']:+.1f}%)</span>"
+                f"</div>",
+                unsafe_allow_html=True
+            )
 
-        # 計算產業平均報酬
-        industry_avg = {k: np.mean(v) for k, v in industry_returns.items() if len(v) >= 3}
+        st.markdown('')
 
-        # 排序
-        sorted_industries = sorted(industry_avg.items(), key=lambda x: x[1], reverse=True)
+        # 組合分布
+        st.markdown('##### 📊 組合分布')
+        portfolio_summary = holdings_df.groupby('portfolio').agg({
+            'market_value': 'sum',
+            'stock_id': 'count'
+        }).reset_index()
 
-        top_industries = sorted_industries[:5]
-        for i, (industry, ret) in enumerate(top_industries, 1):
-            color = '🟢' if ret > 0 else '🔴'
-            st.markdown(f'{i}. {color} **{industry}**: {ret:+.2f}%')
+        for _, row in portfolio_summary.iterrows():
+            pct = row['market_value'] / total_portfolio_value * 100 if total_portfolio_value > 0 else 0
+            st.markdown(f"- {row['portfolio']}: {row['stock_id']}檔 ({pct:.1f}%)")
 
-    except Exception as e:
-        st.error(f'計算產業漲跌幅失敗: {e}')
+else:
+    st.info('尚無持股資料。請至「投資組合」頁面建立投資組合。')
 
-with col2:
-    st.markdown('**今日弱勢產業 TOP 5**')
+    # 顯示快速操作
+    col1, col2 = st.columns(2)
+    with col1:
+        if st.button('📋 建立投資組合', use_container_width=True):
+            st.switch_page('pages/8_投資組合.py')
+    with col2:
+        if st.button('🔍 執行選股', use_container_width=True):
+            st.switch_page('pages/1_選股篩選.py')
 
-    try:
-        bottom_industries = sorted_industries[-5:][::-1]
-        for i, (industry, ret) in enumerate(bottom_industries, 1):
-            color = '🟢' if ret > 0 else '🔴'
-            st.markdown(f'{i}. {color} **{industry}**: {ret:+.2f}%')
-    except:
-        pass
-
+# ========== 選股結果追蹤 ==========
 st.markdown('---')
+st.markdown('##### 🔍 最新選股結果')
 
-# ========== 快速操作 ==========
-st.markdown('### ⚡ 快速操作')
+if latest_screening and latest_screening.get('stocks'):
+    screening_stocks = latest_screening['stocks'][:12]
+    screening_date = latest_screening.get('date', '')[:10]
+    strategy = latest_screening.get('strategy', '-')
 
-btn_col1, btn_col2, btn_col3, btn_col4 = st.columns(4)
+    st.caption(f'策略: {strategy} | 日期: {screening_date} | 共 {len(latest_screening["stocks"])} 檔')
 
-with btn_col1:
-    if st.button('🔍 執行選股', use_container_width=True):
+    # 3 欄顯示
+    cols = st.columns(4)
+    for i, stock_id in enumerate(screening_stocks):
+        info = stock_info[stock_info['stock_id'] == stock_id]
+        name = info['name'].values[0] if len(info) > 0 else ''
+
+        if stock_id in close.columns:
+            prices = close[stock_id].dropna()
+            if len(prices) >= 2:
+                current = prices.iloc[-1]
+                prev = prices.iloc[-2]
+                change_pct = (current / prev - 1) * 100
+                color = '#ef5350' if change_pct >= 0 else '#26a69a'
+            else:
+                current = prices.iloc[-1] if len(prices) > 0 else 0
+                change_pct = 0
+                color = '#888'
+        else:
+            current = 0
+            change_pct = 0
+            color = '#888'
+
+        with cols[i % 4]:
+            st.markdown(
+                f"<div style='background:#f8f9fa;padding:8px;border-radius:6px;margin-bottom:8px'>"
+                f"<div style='font-size:12px;color:#666'>{stock_id} {name[:4]}</div>"
+                f"<div style='font-size:16px;font-weight:bold;color:{color}'>{current:,.2f}</div>"
+                f"<div style='font-size:11px;color:{color}'>{change_pct:+.2f}%</div>"
+                f"</div>",
+                unsafe_allow_html=True
+            )
+else:
+    st.info('尚未執行選股。')
+    if st.button('🔍 前往選股', use_container_width=True):
         st.switch_page('pages/1_選股篩選.py')
 
-with btn_col2:
-    if st.button('📊 回測分析', use_container_width=True):
-        st.switch_page('pages/2_回測分析.py')
+# ========== 警報狀態 ==========
+st.markdown('---')
 
-with btn_col3:
-    if st.button('💼 投資組合', use_container_width=True):
-        st.switch_page('pages/8_投資組合.py')
+with st.expander('🔔 警報狀態'):
+    alerts = alerts_data.get('alerts', [])
+    active_alerts = [a for a in alerts if a.get('enabled', False)]
+    triggered_alerts = [a for a in active_alerts if a.get('triggered', False)]
 
-with btn_col4:
-    if st.button('⚙️ 系統設定', use_container_width=True):
-        st.switch_page('pages/9_系統設定.py')
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        st.metric('📋 總警報數', len(alerts))
+    with col2:
+        st.metric('✅ 啟用中', len(active_alerts))
+    with col3:
+        st.metric('⚠️ 已觸發', len(triggered_alerts))
+
+    if triggered_alerts:
+        st.markdown('**已觸發的警報:**')
+        for alert in triggered_alerts[:5]:
+            st.warning(f"{alert.get('stock_id', '')} - {alert.get('condition', '')} {alert.get('target_price', '')}")
+
+# ========== 系統資訊 ==========
+with st.expander('📊 系統資訊'):
+    try:
+        summary = get_data_summary()
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            st.metric('活躍股票', f"{summary.get('total_stocks', '-')} 檔")
+        with col2:
+            st.metric('交易日數', f"{summary.get('total_days', '-')} 天")
+        with col3:
+            date_range = summary.get('date_range', '')
+            latest_date = date_range.split(' ~ ')[1] if '~' in date_range else '-'
+            st.metric('最新資料', latest_date)
+    except Exception:
+        st.info('無法取得系統資訊')
+
+st.caption('資料來源: FinLab API')

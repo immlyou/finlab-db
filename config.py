@@ -34,6 +34,18 @@ DATA_FILES = {
     # 其他
     'benchmark': 'benchmark_return#發行量加權股價報酬指數.pickle',
     'categories': 'security_categories.pickle',
+
+    # 三大法人買賣超
+    'foreign_investors': 'institutional_investors_trading_summary#外陸資買賣超股數(不含外資自營商).pickle',
+    'investment_trust': 'institutional_investors_trading_summary#投信買賣超股數.pickle',
+    'dealer': 'institutional_investors_trading_summary#自營商買賣超股數(自行買賣).pickle',
+
+    # 外資持股
+    'foreign_holding': 'foreign_investors_shareholding#全體外資及陸資持股比率.pickle',
+
+    # 融資融券
+    'margin_buy': 'margin_transactions#融資今日餘額.pickle',
+    'margin_sell': 'margin_transactions#融券今日餘額.pickle',
 }
 
 # 交易成本設定

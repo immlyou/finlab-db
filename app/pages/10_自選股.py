@@ -13,8 +13,15 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from core.data_loader import get_loader, get_active_stocks
 from app.components.sidebar import render_sidebar_mini
+from app.components.session_manager import (
+    init_session_state, get_state, set_state, StateKeys,
+    navigate_to_stock_analysis
+)
 
 st.set_page_config(page_title='自選股', page_icon='⭐', layout='wide')
+
+# 初始化 Session State
+init_session_state()
 
 # 渲染側邊欄
 render_sidebar_mini(current_page='watchlist')
@@ -285,7 +292,7 @@ if selected_watchlist != '-- 新建清單 --' and selected_watchlist in watchlis
 
             if st.button('📊 分析選中股票'):
                 stock_id_to_analyze = remove_stock.split(' - ')[0]
-                st.session_state['analyze_stock'] = stock_id_to_analyze
+                navigate_to_stock_analysis(stock_id_to_analyze)
                 st.switch_page('pages/3_個股分析.py')
 
         st.markdown('---')
