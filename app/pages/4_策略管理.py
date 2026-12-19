@@ -11,8 +11,10 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from core.strategies import ValueStrategy, GrowthStrategy, MomentumStrategy, CompositeStrategy
 from config import STRATEGY_PARAMS
+from app.components.sidebar import render_sidebar
 
 st.set_page_config(page_title='策略管理', page_icon='⚙️', layout='wide')
+render_sidebar(current_page='strategy')
 
 st.title('策略管理')
 st.markdown('自訂並儲存選股策略參數')

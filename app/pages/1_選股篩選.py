@@ -13,10 +13,17 @@ from core.strategies import ValueStrategy, GrowthStrategy, MomentumStrategy, Com
 from config import STRATEGY_PRESETS
 from app.components.sidebar import render_sidebar_mini
 from app.components.portfolio_utils import load_portfolios, get_portfolio_names, add_holdings_batch
+from app.components.error_handler import show_error, safe_execute, create_error_boundary
+from app.components.session_manager import (
+    init_session_state, get_state, set_state, StateKeys
+)
 from datetime import datetime
 import json
 
 st.set_page_config(page_title='選股篩選', page_icon='🔍', layout='wide')
+
+# 初始化 Session State
+init_session_state()
 
 # 渲染側邊欄
 render_sidebar_mini(current_page='screening')
@@ -24,12 +31,17 @@ render_sidebar_mini(current_page='screening')
 st.title('🔍 選股篩選')
 
 # 顯示資料日期
-try:
+def get_latest_date():
     loader = get_loader()
-    latest_date = loader.get('close').index.max().strftime('%Y-%m-%d')
-    st.caption(f'📅 資料更新至: {latest_date}')
-except:
-    st.caption('📅 資料日期: 載入中...')
+    return loader.get('close').index.max().strftime('%Y-%m-%d')
+
+latest_date = safe_execute(
+    get_latest_date,
+    default_return='載入中...',
+    error_title='載入資料日期失敗',
+    show_error_ui=False
+)
+st.caption(f'📅 資料更新至: {latest_date}')
 
 st.markdown('---')
 
@@ -45,30 +57,28 @@ strategy_options = {
     '綜合策略': {'icon': '🎯', 'desc': '多因子綜合評分選股', 'color': 'purple'},
 }
 
-# 初始化 session state
-if 'selected_strategy' not in st.session_state:
-    st.session_state.selected_strategy = '價值投資'
-
 # 檢查是否有從參數優化頁面傳來的參數
-if 'apply_optimized_params' in st.session_state:
-    applied = st.session_state.pop('apply_optimized_params')
+applied = get_state(StateKeys.APPLY_OPTIMIZED_PARAMS)
+if applied:
+    set_state(StateKeys.APPLY_OPTIMIZED_PARAMS, None)  # 清除已處理的參數
     strategy_type_map = {'value': '價值投資', 'growth': '成長投資', 'momentum': '動能投資'}
-    st.session_state.selected_strategy = strategy_type_map.get(applied['strategy_type'], '價值投資')
-    st.session_state.optimized_params = applied['params']
-    st.success(f"✅ 已套用優化參數：{applied['params']}")
+    set_state(StateKeys.SELECTED_STRATEGY, strategy_type_map.get(applied['strategy_type'], '價值投資'))
+    set_state(StateKeys.OPTIMIZED_PARAMS, applied['params'])
+    st.success(f"已套用優化參數：{applied['params']}")
 
 for i, (name, info) in enumerate(strategy_options.items()):
     with strategy_cols[i]:
+        current_strategy = get_state(StateKeys.SELECTED_STRATEGY)
         if st.button(
             f"{info['icon']} {name}",
             use_container_width=True,
-            type='primary' if st.session_state.selected_strategy == name else 'secondary'
+            type='primary' if current_strategy == name else 'secondary'
         ):
-            st.session_state.selected_strategy = name
+            set_state(StateKeys.SELECTED_STRATEGY, name)
             st.rerun()
         st.caption(info['desc'])
 
-strategy_type = st.session_state.selected_strategy
+strategy_type = get_state(StateKeys.SELECTED_STRATEGY)
 
 st.markdown('---')
 
@@ -489,6 +499,8 @@ if 'selection_result' in st.session_state:
 
         with export_col:
             st.markdown('#### 📥 匯出結果')
+
+            # CSV 下載
             csv = df.to_csv(index=False).encode('utf-8-sig')
             st.download_button(
                 label='下載 CSV 檔案',
@@ -498,7 +510,31 @@ if 'selection_result' in st.session_state:
                 use_container_width=True,
             )
 
-            st.caption('可匯入 Excel 或其他軟體分析')
+            # PDF 報告下載
+            if st.button('匯出 PDF 報告', use_container_width=True, key='export_screening_pdf'):
+                from core.report_generator import ReportGenerator
+
+                generator = ReportGenerator()
+                html_report = generator.generate_screening_html(
+                    strategy_name=result_strategy,
+                    params=st.session_state.get('result_params', {}),
+                    stocks=result.stocks,
+                    scores=result.scores,
+                    stock_info=stock_info,
+                    close=close,
+                )
+
+                st.download_button(
+                    label='下載報告 (HTML)',
+                    data=html_report.encode('utf-8'),
+                    file_name=f'選股報告_{result_strategy}_{pd.Timestamp.now().strftime("%Y%m%d")}.html',
+                    mime='text/html',
+                    use_container_width=True,
+                    help='下載 HTML 報告，可在瀏覽器開啟並列印為 PDF',
+                    key='download_screening_html'
+                )
+
+            st.caption('可匯入 Excel 或在瀏覽器列印為 PDF')
 
         # ========== 加入投資組合功能 ==========
         st.markdown('---')

@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from core.data_loader import get_loader, get_active_stocks
 from app.components.sidebar import render_sidebar_mini
+from app.components.error_handler import show_error, safe_execute, create_error_boundary
 
 st.set_page_config(page_title='籌碼分析', page_icon='💰', layout='wide')
 
@@ -39,7 +40,7 @@ try:
     stock_info = data['stock_info']
     active_stocks = get_active_stocks()
 except Exception as e:
-    st.error(f'載入數據失敗: {e}')
+    show_error(e, title='載入數據失敗', suggestion='請檢查資料來源是否正常，或嘗試重新整理頁面')
     st.stop()
 
 # 股票選擇
@@ -248,54 +249,58 @@ with tab3:
 
     if st.button('計算排行', type='primary'):
         with st.spinner('計算中...'):
-            # 取得最近數據
-            recent_close = close[active_stocks].tail(ranking_days + 1)
-            recent_volume = volume[active_stocks].tail(ranking_days)
+            try:
+                # 取得最近數據
+                recent_close = close[active_stocks].tail(ranking_days + 1)
+                recent_volume = volume[active_stocks].tail(ranking_days)
 
-            results = []
+                results = []
 
-            for stock_id in active_stocks:
-                if stock_id not in recent_close.columns:
-                    continue
+                for stock_id in active_stocks:
+                    if stock_id not in recent_close.columns:
+                        continue
 
-                stock_data = recent_close[stock_id].dropna()
-                if len(stock_data) < 2:
-                    continue
+                    stock_data = recent_close[stock_id].dropna()
+                    if len(stock_data) < 2:
+                        continue
 
-                # 計算指標
-                price_change = (stock_data.iloc[-1] / stock_data.iloc[0] - 1) * 100
-                volatility = stock_data.pct_change().std() * 100
+                    # 計算指標
+                    price_change = (stock_data.iloc[-1] / stock_data.iloc[0] - 1) * 100
+                    volatility = stock_data.pct_change().std() * 100
 
-                # 成交量
-                if stock_id in recent_volume.columns:
-                    vol_data = recent_volume[stock_id].dropna()
-                    avg_volume = vol_data.mean() / 1000 if len(vol_data) > 0 else 0
-                    # 量能變化 (最近5日 vs 前5日)
-                    if len(vol_data) >= 10:
-                        recent_vol = vol_data.tail(5).mean()
-                        prev_vol = vol_data.head(5).mean()
-                        vol_change = (recent_vol / prev_vol - 1) * 100 if prev_vol > 0 else 0
+                    # 成交量
+                    if stock_id in recent_volume.columns:
+                        vol_data = recent_volume[stock_id].dropna()
+                        avg_volume = vol_data.mean() / 1000 if len(vol_data) > 0 else 0
+                        # 量能變化 (最近5日 vs 前5日)
+                        if len(vol_data) >= 10:
+                            recent_vol = vol_data.tail(5).mean()
+                            prev_vol = vol_data.head(5).mean()
+                            vol_change = (recent_vol / prev_vol - 1) * 100 if prev_vol > 0 else 0
+                        else:
+                            vol_change = 0
                     else:
+                        avg_volume = 0
                         vol_change = 0
-                else:
-                    avg_volume = 0
-                    vol_change = 0
 
-                # 股票名稱
-                info = stock_info[stock_info['stock_id'] == stock_id]
-                name = info['name'].values[0] if len(info) > 0 else ''
+                    # 股票名稱
+                    info = stock_info[stock_info['stock_id'] == stock_id]
+                    name = info['name'].values[0] if len(info) > 0 else ''
 
-                results.append({
-                    '股票代碼': stock_id,
-                    '股票名稱': name,
-                    '收盤價': stock_data.iloc[-1],
-                    '漲跌幅(%)': price_change,
-                    '波動率(%)': volatility,
-                    '平均成交量(張)': avg_volume,
-                    '量能變化(%)': vol_change,
-                })
+                    results.append({
+                        '股票代碼': stock_id,
+                        '股票名稱': name,
+                        '收盤價': stock_data.iloc[-1],
+                        '漲跌幅(%)': price_change,
+                        '波動率(%)': volatility,
+                        '平均成交量(張)': avg_volume,
+                        '量能變化(%)': vol_change,
+                    })
 
-            df = pd.DataFrame(results)
+                df = pd.DataFrame(results)
+            except Exception as e:
+                show_error(e, title='計算排行失敗', suggestion='請檢查資料是否完整')
+                df = pd.DataFrame()
 
             if len(df) > 0:
                 # 根據排行類型排序
@@ -352,57 +357,61 @@ with tab4:
 
     if st.button('執行選股', type='primary', key='margin_screening'):
         with st.spinner('選股中...'):
-            selected_stocks = []
+            try:
+                selected_stocks = []
 
-            for stock_id in active_stocks:
-                if stock_id not in close.columns or stock_id not in volume.columns:
-                    continue
+                for stock_id in active_stocks:
+                    if stock_id not in close.columns or stock_id not in volume.columns:
+                        continue
 
-                stock_close = close[stock_id].dropna().tail(lookback + 1)
-                stock_volume = volume[stock_id].dropna().tail(lookback + 1)
+                    stock_close = close[stock_id].dropna().tail(lookback + 1)
+                    stock_volume = volume[stock_id].dropna().tail(lookback + 1)
 
-                if len(stock_close) < lookback or len(stock_volume) < lookback:
-                    continue
+                    if len(stock_close) < lookback or len(stock_volume) < lookback:
+                        continue
 
-                # 計算指標
-                price_change = (stock_close.iloc[-1] / stock_close.iloc[-2] - 1) * 100
-                period_change = (stock_close.iloc[-1] / stock_close.iloc[0] - 1) * 100
-                avg_volume = stock_volume.iloc[:-1].mean()
-                today_volume = stock_volume.iloc[-1]
-                volume_ratio = today_volume / avg_volume if avg_volume > 0 else 0
+                    # 計算指標
+                    price_change = (stock_close.iloc[-1] / stock_close.iloc[-2] - 1) * 100
+                    period_change = (stock_close.iloc[-1] / stock_close.iloc[0] - 1) * 100
+                    avg_volume = stock_volume.iloc[:-1].mean()
+                    today_volume = stock_volume.iloc[-1]
+                    volume_ratio = today_volume / avg_volume if avg_volume > 0 else 0
 
-                # 策略判斷
-                selected = False
+                    # 策略判斷
+                    selected = False
 
-                if strategy == '量增價漲':
-                    # 今日上漲且量能放大
-                    selected = price_change > 0 and volume_ratio > volume_threshold
+                    if strategy == '量增價漲':
+                        # 今日上漲且量能放大
+                        selected = price_change > 0 and volume_ratio > volume_threshold
 
-                elif strategy == '量縮價穩':
-                    # 價格波動小且量能萎縮
-                    volatility = stock_close.pct_change().std()
-                    selected = abs(price_change) < 1 and volume_ratio < 0.7 and volatility < 0.02
+                    elif strategy == '量縮價穩':
+                        # 價格波動小且量能萎縮
+                        volatility = stock_close.pct_change().std()
+                        selected = abs(price_change) < 1 and volume_ratio < 0.7 and volatility < 0.02
 
-                elif strategy == '突破均量':
-                    # 成交量突破均量
-                    selected = volume_ratio > volume_threshold
+                    elif strategy == '突破均量':
+                        # 成交量突破均量
+                        selected = volume_ratio > volume_threshold
 
-                elif strategy == '爆量長紅':
-                    # 大漲且爆量
-                    selected = price_change > 3 and volume_ratio > 2
+                    elif strategy == '爆量長紅':
+                        # 大漲且爆量
+                        selected = price_change > 3 and volume_ratio > 2
 
-                if selected:
-                    info = stock_info[stock_info['stock_id'] == stock_id]
-                    name = info['name'].values[0] if len(info) > 0 else ''
+                    if selected:
+                        info = stock_info[stock_info['stock_id'] == stock_id]
+                        name = info['name'].values[0] if len(info) > 0 else ''
 
-                    selected_stocks.append({
-                        '股票代碼': stock_id,
-                        '股票名稱': name,
-                        '收盤價': stock_close.iloc[-1],
-                        '今日漲跌(%)': price_change,
-                        '區間漲跌(%)': period_change,
-                        '量能倍數': volume_ratio,
-                    })
+                        selected_stocks.append({
+                            '股票代碼': stock_id,
+                            '股票名稱': name,
+                            '收盤價': stock_close.iloc[-1],
+                            '今日漲跌(%)': price_change,
+                            '區間漲跌(%)': period_change,
+                            '量能倍數': volume_ratio,
+                        })
+            except Exception as e:
+                show_error(e, title='選股執行失敗', suggestion='請檢查選股條件或資料是否完整')
+                selected_stocks = []
 
             if selected_stocks:
                 df = pd.DataFrame(selected_stocks)

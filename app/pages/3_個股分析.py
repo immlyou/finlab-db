@@ -16,9 +16,14 @@ from plotly.subplots import make_subplots
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from core.data_loader import get_loader, get_active_stocks, reset_all_caches
-from core.indicators import sma, rsi, macd, bollinger_bands
+from core.indicators import sma, rsi, macd, bollinger_bands, resample_ohlcv, get_timeframe_label, get_ma_periods_for_timeframe
 from app.components.charts import create_price_chart, create_technical_chart
-from app.components.sidebar import apply_sidebar_style
+from app.components.sidebar import render_sidebar
+from app.components.session_manager import (
+    init_session_state, get_state, set_state, StateKeys,
+    get_stock_to_analyze
+)
+from app.components.error_handler import show_error, safe_execute, create_error_boundary
 
 # 嘗試導入 FinLab API
 try:
@@ -36,7 +41,11 @@ except Exception:
     finlab_data = None
 
 st.set_page_config(page_title='個股分析', page_icon='📈', layout='wide')
-apply_sidebar_style()
+
+# 初始化 Session State
+init_session_state()
+
+render_sidebar(current_page='stock')
 
 # ==================== 資料載入 ====================
 @st.cache_data(ttl=3600, show_spinner="載入股票數據中...")
@@ -101,66 +110,65 @@ def save_watchlists(watchlists):
 try:
     data = load_stock_data()
 except Exception as e:
-    st.error(f'載入數據時發生錯誤: {e}')
+    show_error(e, title='載入數據失敗', suggestion='請檢查資料來源是否正常，或嘗試重新整理頁面')
     st.stop()
 
-# ==================== 側邊欄 ====================
-with st.sidebar:
-    st.markdown('<div class="sidebar-title">📈 個股分析</div>', unsafe_allow_html=True)
-    st.markdown('<div class="sidebar-divider"></div>', unsafe_allow_html=True)
-    st.markdown('<div class="sidebar-section-title">🔍 股票選擇</div>', unsafe_allow_html=True)
+# ==================== 股票選擇區 ====================
+active_stocks = get_active_stocks()
+stock_info = data['stock_info']
 
-    active_stocks = get_active_stocks()
-    stock_info = data['stock_info']
-    all_stock_options = {}
-    for _, row in stock_info.iterrows():
-        stock_id = row['stock_id']
-        name = row['name']
-        if stock_id in active_stocks:
-            all_stock_options[f"{stock_id} {name}"] = stock_id
+# 建立選項清單
+all_stock_options = []
+stock_id_map = {}
+for _, row in stock_info.iterrows():
+    stock_id = row['stock_id']
+    name = row['name']
+    if stock_id in active_stocks:
+        option_label = f"{stock_id} {name}"
+        all_stock_options.append(option_label)
+        stock_id_map[option_label] = stock_id
 
-    preset_stock = st.session_state.get('analyze_stock', '')
-    if preset_stock:
-        del st.session_state['analyze_stock']
-        st.success(f'📰 從晨報選擇: {preset_stock}')
+# 取得預設股票 (從晨報或其他頁面跳轉過來)
+preset_stock = get_stock_to_analyze() or ''
 
-    search_text = st.text_input('🔍 搜尋股票', value=preset_stock, placeholder='輸入代號或名稱')
+# 找出預設選項的索引
+default_index = 0
+if preset_stock:
+    for i, opt in enumerate(all_stock_options):
+        if opt.startswith(preset_stock):
+            default_index = i
+            break
 
-    if search_text:
-        filtered_options = {k: v for k, v in all_stock_options.items() if search_text.lower() in k.lower()}
-        if not filtered_options:
-            st.warning(f'找不到「{search_text}」')
-            filtered_options = all_stock_options
-    else:
-        filtered_options = all_stock_options
+# 主內容區 - 股票選擇
+col_search, col_period, col_action = st.columns([3, 1, 1])
 
-    default_index = 0
-    if preset_stock and filtered_options:
-        for i, opt in enumerate(list(filtered_options.keys())):
-            if opt.startswith(preset_stock):
-                default_index = i
-                break
+with col_search:
+    selected_option = st.selectbox(
+        '🔍 選擇股票 (可直接輸入搜尋)',
+        options=all_stock_options,
+        index=default_index,
+        placeholder='輸入股票代號或名稱搜尋...',
+        key='stock_selector'
+    )
+    selected_stock = stock_id_map.get(selected_option) if selected_option else None
 
-    selected_option = st.selectbox('選擇股票', options=list(filtered_options.keys()), index=default_index if filtered_options else None)
-    selected_stock = filtered_options.get(selected_option) if selected_option else None
+with col_period:
+    period = st.selectbox('📅 期間', ['1個月', '3個月', '6個月', '1年', '3年', '5年'], index=3)
 
-    st.markdown('<div class="sidebar-divider"></div>', unsafe_allow_html=True)
-    st.markdown('<div class="sidebar-section-title">📅 時間範圍</div>', unsafe_allow_html=True)
+period_map = {'1個月': 22, '3個月': 66, '6個月': 132, '1年': 252, '3年': 756, '5年': 1260}
 
-    period = st.selectbox('選擇期間', ['1個月', '3個月', '6個月', '1年', '3年', '5年'], index=3)
-    period_map = {'1個月': 22, '3個月': 66, '6個月': 132, '1年': 252, '3年': 756, '5年': 1260}
+with col_action:
+    st.write("")  # 對齊
+    if st.button('🔄 重整數據', use_container_width=True):
+        reset_all_caches()
+        st.cache_data.clear()
+        st.rerun()
 
-    st.markdown('<div class="sidebar-divider"></div>', unsafe_allow_html=True)
+# 顯示從晨報選擇的提示
+if preset_stock and selected_option and selected_option.startswith(preset_stock):
+    st.info(f'📰 從晨報選擇: {preset_stock}')
 
-    col1, col2 = st.columns(2)
-    with col1:
-        if st.button('🔄 重整', use_container_width=True):
-            reset_all_caches()
-            st.cache_data.clear()
-            st.rerun()
-    with col2:
-        if st.button('🏠 首頁', use_container_width=True):
-            st.switch_page("pages/0_儀表板.py")
+st.markdown('---')
 
 # ==================== 主內容區 ====================
 if selected_stock:
@@ -235,6 +243,100 @@ if selected_stock:
             else:
                 st.info(f'已在自選股中')
 
+    # ==================== 匯出報告按鈕 ====================
+    export_col1, export_col2, export_col3 = st.columns([3, 1, 1])
+    with export_col2:
+        if st.button('📄 匯出 PDF 報告', use_container_width=True, key='export_pdf_btn'):
+            st.session_state['show_export_dialog'] = True
+
+    with export_col3:
+        if st.button('📊 匯出 Excel', use_container_width=True, key='export_excel_btn'):
+            st.session_state['show_excel_export'] = True
+
+    # 處理 PDF 報告匯出
+    if st.session_state.get('show_export_dialog', False):
+        from core.report_generator import ReportGenerator
+        from core.indicators import rsi as calc_rsi, macd as calc_macd, bollinger_bands as calc_bb
+
+        # 準備基本面資料
+        pe_val = None
+        pb_val = None
+        dy_val = None
+        mv_val = None
+        rev_yoy = None
+        rev_mom = None
+
+        if selected_stock in data['pe_ratio'].columns:
+            pe_series = data['pe_ratio'][selected_stock].dropna()
+            pe_val = pe_series.iloc[-1] if len(pe_series) > 0 else None
+        if selected_stock in data['pb_ratio'].columns:
+            pb_series = data['pb_ratio'][selected_stock].dropna()
+            pb_val = pb_series.iloc[-1] if len(pb_series) > 0 else None
+        if selected_stock in data['dividend_yield'].columns:
+            dy_series = data['dividend_yield'][selected_stock].dropna()
+            dy_val = dy_series.iloc[-1] if len(dy_series) > 0 else None
+        if selected_stock in data['revenue_yoy'].columns:
+            yoy_series = data['revenue_yoy'][selected_stock].dropna()
+            rev_yoy = yoy_series.iloc[-1] if len(yoy_series) > 0 else None
+        if selected_stock in data['revenue_mom'].columns:
+            mom_series = data['revenue_mom'][selected_stock].dropna()
+            rev_mom = mom_series.iloc[-1] if len(mom_series) > 0 else None
+
+        fundamental_data = {
+            'pe': pe_val,
+            'pb': pb_val,
+            'dividend_yield': dy_val,
+            'market_value': mv_val,
+            'revenue_yoy': rev_yoy,
+            'revenue_mom': rev_mom,
+        }
+
+        # 準備技術面資料
+        rsi_val = calc_rsi(close, 14).iloc[-1] if len(close) > 14 else 50
+        macd_line, signal_line, _ = calc_macd(close)
+        macd_val = macd_line.iloc[-1] - signal_line.iloc[-1] if len(macd_line) > 0 else 0
+        ma20 = close.rolling(20).mean().iloc[-1] if len(close) >= 20 else close.iloc[-1]
+        ma60 = close.rolling(60).mean().iloc[-1] if len(close) >= 60 else close.iloc[-1]
+        ma20_diff = close.iloc[-1] - ma20
+
+        bb_upper, bb_middle, bb_lower = calc_bb(close, 20, 2)
+
+        technical_data = {
+            'rsi': rsi_val,
+            'macd': macd_val,
+            'ma20': ma20,
+            'ma60': ma60,
+            'ma20_diff': ma20_diff,
+            'bb_upper': bb_upper.iloc[-1] if len(bb_upper) > 0 else 0,
+            'bb_lower': bb_lower.iloc[-1] if len(bb_lower) > 0 else 0,
+        }
+
+        # 生成報告
+        generator = ReportGenerator()
+        html_report = generator.generate_stock_analysis_html(
+            stock_id=selected_stock,
+            stock_name=name,
+            category=category,
+            market=market,
+            close=close,
+            volume=volume,
+            fundamental_data=fundamental_data,
+            technical_data=technical_data,
+        )
+
+        # 下載按鈕
+        report_filename = f'{selected_stock}_{name}_分析報告_{datetime.now().strftime("%Y%m%d")}.html'
+        st.download_button(
+            label='下載分析報告 (HTML)',
+            data=html_report.encode('utf-8'),
+            file_name=report_filename,
+            mime='text/html',
+            help='下載 HTML 報告後，可在瀏覽器開啟並列印為 PDF',
+            key='download_html_report'
+        )
+        st.caption('提示：下載後在瀏覽器開啟，按 Ctrl+P (或 Cmd+P) 即可列印為 PDF')
+        st.session_state['show_export_dialog'] = False
+
     st.markdown('---')
 
     # ==================== 主要 Tabs ====================
@@ -244,15 +346,41 @@ if selected_stock:
 
     # ==================== Tab 1: 走勢圖 ====================
     with tab_chart:
+        # 時間框架選擇器
+        tf_col1, tf_col2, tf_col3 = st.columns([1, 3, 1])
+        with tf_col1:
+            timeframe = st.radio(
+                '時間週期',
+                options=['D', 'W', 'M'],
+                format_func=get_timeframe_label,
+                horizontal=True,
+                key='chart_timeframe'
+            )
+
+        # 根據時間框架重採樣數據
+        resampled = resample_ohlcv(
+            open_period, high_period, low_period, close_period,
+            volume_period, timeframe
+        )
+        tf_open = resampled['open']
+        tf_high = resampled['high']
+        tf_low = resampled['low']
+        tf_close = resampled['close']
+        tf_volume = resampled.get('volume')
+
+        # 取得對應時間框架的均線週期
+        ma_short, ma_mid, ma_long = get_ma_periods_for_timeframe(timeframe)
+        tf_label = get_timeframe_label(timeframe)
+
         # 子分頁
         sub_tab1, sub_tab2, sub_tab3 = st.tabs(['K線走勢', '技術分析', '成交彙整'])
 
         with sub_tab1:
             price_df = pd.DataFrame({
-                'open': open_period, 'high': high_period, 'low': low_period, 'close': close_period
+                'open': tf_open, 'high': tf_high, 'low': tf_low, 'close': tf_close
             })
-            if volume_period is not None:
-                price_df['volume'] = volume_period
+            if tf_volume is not None:
+                price_df['volume'] = tf_volume
             price_df = price_df.dropna()
 
             # K線圖
@@ -267,13 +395,21 @@ if selected_stock:
                 increasing_fillcolor='#ef5350', decreasing_fillcolor='#26a69a'
             ), row=1, col=1)
 
-            # 均線
-            for ma_period in [5, 20, 60]:
+            # 均線 (根據時間框架調整)
+            ma_periods = [ma_short, ma_mid, ma_long]
+            ma_colors = ['#FF9800', '#2196F3', '#9C27B0']
+            ma_names = {
+                'D': [f'MA{ma_short}', f'MA{ma_mid}', f'MA{ma_long}'],
+                'W': [f'{ma_short}週', f'{ma_mid}週', f'{ma_long}週'],
+                'M': [f'{ma_short}月', f'{ma_mid}月', f'{ma_long}月']
+            }
+            for i, ma_period in enumerate(ma_periods):
                 if len(price_df) >= ma_period:
                     ma = price_df['close'].rolling(ma_period).mean()
-                    colors = {5: '#FF9800', 20: '#2196F3', 60: '#9C27B0'}
-                    fig.add_trace(go.Scatter(x=ma.index, y=ma, name=f'MA{ma_period}',
-                                            line=dict(color=colors[ma_period], width=1)), row=1, col=1)
+                    fig.add_trace(go.Scatter(
+                        x=ma.index, y=ma, name=ma_names[timeframe][i],
+                        line=dict(color=ma_colors[i], width=1)
+                    ), row=1, col=1)
 
             # 成交量
             if 'volume' in price_df.columns:
@@ -283,7 +419,7 @@ if selected_stock:
                                     name='成交量(張)', marker_color=colors), row=2, col=1)
 
             fig.update_layout(
-                title=f'{selected_stock} {name} 股價走勢',
+                title=f'{selected_stock} {name} {tf_label}股價走勢',
                 template='plotly_white', height=600,
                 xaxis_rangeslider_visible=False,
                 legend=dict(orientation='h', y=1.02)
@@ -293,42 +429,51 @@ if selected_stock:
             st.plotly_chart(fig, use_container_width=True)
 
         with sub_tab2:
-            st.markdown('### 技術指標分析')
+            st.markdown(f'### 技術指標分析 ({tf_label})')
 
-            # 計算技術指標
-            rsi_14 = rsi(close_period, period=14)
-            macd_line, signal_line, histogram = macd(close_period)
+            # 計算技術指標 (使用重採樣後的數據)
+            rsi_14 = rsi(tf_close, period=14)
+            macd_line, signal_line, histogram = macd(tf_close)
 
             col1, col2, col3, col4 = st.columns(4)
             with col1:
-                current_rsi = rsi_14.iloc[-1] if not pd.isna(rsi_14.iloc[-1]) else 0
+                current_rsi = rsi_14.iloc[-1] if len(rsi_14) > 0 and not pd.isna(rsi_14.iloc[-1]) else 0
                 rsi_status = '超買' if current_rsi > 70 else '超賣' if current_rsi < 30 else '中性'
                 st.metric('RSI(14)', f'{current_rsi:.1f}', rsi_status)
             with col2:
-                current_macd = macd_line.iloc[-1] if not pd.isna(macd_line.iloc[-1]) else 0
-                macd_status = '多頭' if current_macd > signal_line.iloc[-1] else '空頭'
+                current_macd = macd_line.iloc[-1] if len(macd_line) > 0 and not pd.isna(macd_line.iloc[-1]) else 0
+                signal_val = signal_line.iloc[-1] if len(signal_line) > 0 else 0
+                macd_status = '多頭' if current_macd > signal_val else '空頭'
                 st.metric('MACD', f'{current_macd:.2f}', macd_status)
             with col3:
-                ma5 = close_period.rolling(5).mean().iloc[-1]
-                ma20 = close_period.rolling(20).mean().iloc[-1]
-                ma_status = '多頭排列' if latest_price > ma5 > ma20 else '空頭排列' if latest_price < ma5 < ma20 else '盤整'
+                if len(tf_close) >= ma_mid:
+                    ma_s = tf_close.rolling(ma_short).mean().iloc[-1]
+                    ma_m = tf_close.rolling(ma_mid).mean().iloc[-1]
+                    tf_latest = tf_close.iloc[-1]
+                    ma_status = '多頭排列' if tf_latest > ma_s > ma_m else '空頭排列' if tf_latest < ma_s < ma_m else '盤整'
+                else:
+                    ma_status = '數據不足'
                 st.metric('均線狀態', ma_status)
             with col4:
                 # KD 指標
-                low_min = low_period.rolling(9).min()
-                high_max = high_period.rolling(9).max()
-                rsv = (close_period - low_min) / (high_max - low_min) * 100
-                k = rsv.ewm(com=2).mean()
-                d = k.ewm(com=2).mean()
-                kd_status = '超買' if k.iloc[-1] > 80 else '超賣' if k.iloc[-1] < 20 else '中性'
-                st.metric('K值', f'{k.iloc[-1]:.1f}', kd_status)
+                if len(tf_close) >= 9:
+                    low_min = tf_low.rolling(9).min()
+                    high_max = tf_high.rolling(9).max()
+                    rsv = (tf_close - low_min) / (high_max - low_min) * 100
+                    k = rsv.ewm(com=2).mean()
+                    d = k.ewm(com=2).mean()
+                    k_val = k.iloc[-1] if len(k) > 0 else 50
+                    kd_status = '超買' if k_val > 80 else '超賣' if k_val < 20 else '中性'
+                    st.metric('K值', f'{k_val:.1f}', kd_status)
+                else:
+                    st.metric('K值', '-', '數據不足')
 
             # RSI 圖
             fig_rsi = go.Figure()
             fig_rsi.add_trace(go.Scatter(x=rsi_14.index, y=rsi_14, name='RSI(14)', line=dict(color='#2196F3')))
             fig_rsi.add_hline(y=70, line_dash='dash', line_color='red', annotation_text='超買')
             fig_rsi.add_hline(y=30, line_dash='dash', line_color='green', annotation_text='超賣')
-            fig_rsi.update_layout(title='RSI 指標', template='plotly_white', height=250)
+            fig_rsi.update_layout(title=f'RSI 指標 ({tf_label})', template='plotly_white', height=250)
             st.plotly_chart(fig_rsi, use_container_width=True)
 
             # MACD 圖
@@ -337,36 +482,72 @@ if selected_stock:
             fig_macd.add_trace(go.Scatter(x=signal_line.index, y=signal_line, name='Signal', line=dict(color='#FF9800')))
             colors = ['#ef5350' if v >= 0 else '#26a69a' for v in histogram]
             fig_macd.add_trace(go.Bar(x=histogram.index, y=histogram, name='Histogram', marker_color=colors))
-            fig_macd.update_layout(title='MACD 指標', template='plotly_white', height=250)
+            fig_macd.update_layout(title=f'MACD 指標 ({tf_label})', template='plotly_white', height=250)
             st.plotly_chart(fig_macd, use_container_width=True)
 
+            # KD 圖 (新增)
+            if len(tf_close) >= 9:
+                low_min = tf_low.rolling(9).min()
+                high_max = tf_high.rolling(9).max()
+                rsv = (tf_close - low_min) / (high_max - low_min) * 100
+                k = rsv.ewm(com=2).mean()
+                d = k.ewm(com=2).mean()
+
+                fig_kd = go.Figure()
+                fig_kd.add_trace(go.Scatter(x=k.index, y=k, name='K', line=dict(color='#2196F3')))
+                fig_kd.add_trace(go.Scatter(x=d.index, y=d, name='D', line=dict(color='#FF9800')))
+                fig_kd.add_hline(y=80, line_dash='dash', line_color='red', annotation_text='超買')
+                fig_kd.add_hline(y=20, line_dash='dash', line_color='green', annotation_text='超賣')
+                fig_kd.update_layout(title=f'KD 指標 ({tf_label})', template='plotly_white', height=250)
+                st.plotly_chart(fig_kd, use_container_width=True)
+
         with sub_tab3:
-            st.markdown('### 成交彙整')
-            if volume_period is not None:
+            st.markdown(f'### 成交彙整 ({tf_label})')
+            if tf_volume is not None and len(tf_volume) > 0:
                 col1, col2, col3, col4 = st.columns(4)
+
+                # 根據時間框架調整均量計算
+                vol_short = min(5, len(tf_volume))
+                vol_long = min(20, len(tf_volume))
+
                 with col1:
-                    avg_vol_5 = volume_period.tail(5).mean() / 1000
-                    st.metric('5日均量', f'{avg_vol_5:,.0f}張')
+                    avg_vol_short = tf_volume.tail(vol_short).mean() / 1000
+                    vol_label_short = {
+                        'D': f'{vol_short}日均量',
+                        'W': f'{vol_short}週均量',
+                        'M': f'{vol_short}月均量'
+                    }
+                    st.metric(vol_label_short[timeframe], f'{avg_vol_short:,.0f}張')
                 with col2:
-                    avg_vol_20 = volume_period.tail(20).mean() / 1000
-                    st.metric('20日均量', f'{avg_vol_20:,.0f}張')
+                    avg_vol_long = tf_volume.tail(vol_long).mean() / 1000
+                    vol_label_long = {
+                        'D': f'{vol_long}日均量',
+                        'W': f'{vol_long}週均量',
+                        'M': f'{vol_long}月均量'
+                    }
+                    st.metric(vol_label_long[timeframe], f'{avg_vol_long:,.0f}張')
                 with col3:
-                    latest_vol = volume_period.iloc[-1] / 1000
-                    vol_ratio = latest_vol / avg_vol_20 if avg_vol_20 > 0 else 1
-                    st.metric('今日成交量', f'{latest_vol:,.0f}張', f'均量比 {vol_ratio:.1f}x')
+                    latest_vol = tf_volume.iloc[-1] / 1000
+                    vol_ratio = latest_vol / avg_vol_long if avg_vol_long > 0 else 1
+                    period_label = {'D': '今日', 'W': '本週', 'M': '本月'}
+                    st.metric(f'{period_label[timeframe]}成交量', f'{latest_vol:,.0f}張', f'均量比 {vol_ratio:.1f}x')
                 with col4:
-                    turnover = latest_vol * latest_price / 1e8
+                    tf_latest_price = tf_close.iloc[-1] if len(tf_close) > 0 else latest_price
+                    turnover = latest_vol * tf_latest_price / 1e8
                     st.metric('成交金額', f'{turnover:.2f}億')
 
                 # 成交量分布圖
                 fig_vol = go.Figure()
-                fig_vol.add_trace(go.Bar(x=volume_period.index, y=volume_period/1000, name='成交量',
+                fig_vol.add_trace(go.Bar(x=tf_volume.index, y=tf_volume/1000, name='成交量',
                                         marker_color='steelblue'))
-                fig_vol.add_trace(go.Scatter(x=volume_period.index,
-                                            y=volume_period.rolling(20).mean()/1000,
-                                            name='20MA', line=dict(color='orange', width=2)))
-                fig_vol.update_layout(title='成交量走勢', template='plotly_white', height=300)
+                if len(tf_volume) >= vol_long:
+                    fig_vol.add_trace(go.Scatter(x=tf_volume.index,
+                                                y=tf_volume.rolling(vol_long).mean()/1000,
+                                                name=f'{vol_long}MA', line=dict(color='orange', width=2)))
+                fig_vol.update_layout(title=f'成交量走勢 ({tf_label})', template='plotly_white', height=300)
                 st.plotly_chart(fig_vol, use_container_width=True)
+            else:
+                st.warning('無成交量資料')
 
     # ==================== Tab 2: 籌碼分析 ====================
     with tab_chip:
@@ -430,7 +611,7 @@ if selected_stock:
                     else:
                         st.warning('找不到法人買賣資料')
                 except Exception as e:
-                    st.error(f'載入法人資料失敗: {e}')
+                    show_error(e, title='載入法人資料失敗', suggestion='請檢查 FinLab API 連線狀態')
             else:
                 st.warning('FinLab API 未載入')
 
@@ -480,7 +661,7 @@ if selected_stock:
                     else:
                         st.warning('找不到融資融券資料')
                 except Exception as e:
-                    st.error(f'載入融資融券資料失敗: {e}')
+                    show_error(e, title='載入融資融券資料失敗', suggestion='請檢查 FinLab API 連線狀態')
             else:
                 st.warning('FinLab API 未載入')
 
@@ -511,7 +692,7 @@ if selected_stock:
                     else:
                         st.warning('找不到外資持股資料')
                 except Exception as e:
-                    st.error(f'載入外資持股資料失敗: {e}')
+                    show_error(e, title='載入外資持股資料失敗', suggestion='請檢查 FinLab API 連線狀態')
             else:
                 st.warning('FinLab API 未載入')
 
@@ -665,7 +846,7 @@ if selected_stock:
                     else:
                         st.warning('找不到集保餘額資料')
                 except Exception as e:
-                    st.error(f'載入集保餘額資料失敗: {e}')
+                    show_error(e, title='載入集保餘額資料失敗', suggestion='請檢查 FinLab API 連線狀態')
             else:
                 st.warning('FinLab API 未載入')
 
@@ -734,7 +915,7 @@ if selected_stock:
                     else:
                         st.warning('找不到本益比資料')
                 except Exception as e:
-                    st.error(f'載入本益比資料失敗: {e}')
+                    show_error(e, title='載入本益比資料失敗', suggestion='請檢查 FinLab API 連線狀態')
             else:
                 st.warning('FinLab API 未載入')
 
@@ -793,7 +974,7 @@ if selected_stock:
                     else:
                         st.warning('找不到股價淨值比資料')
                 except Exception as e:
-                    st.error(f'載入股價淨值比資料失敗: {e}')
+                    show_error(e, title='載入股價淨值比資料失敗', suggestion='請檢查 FinLab API 連線狀態')
             else:
                 st.warning('FinLab API 未載入')
 
@@ -936,7 +1117,7 @@ if selected_stock:
                     else:
                         st.warning('找不到EPS資料')
                 except Exception as e:
-                    st.error(f'載入EPS資料失敗: {e}')
+                    show_error(e, title='載入EPS資料失敗', suggestion='請檢查 FinLab API 連線狀態')
             else:
                 st.warning('FinLab API 未載入')
 
@@ -983,7 +1164,7 @@ if selected_stock:
                     else:
                         st.warning('找不到獲利能力資料')
                 except Exception as e:
-                    st.error(f'載入獲利能力資料失敗: {e}')
+                    show_error(e, title='載入獲利能力資料失敗', suggestion='請檢查 FinLab API 連線狀態')
             else:
                 st.warning('FinLab API 未載入')
 
@@ -1011,7 +1192,7 @@ if selected_stock:
                     else:
                         st.warning('找不到財務健全度資料')
                 except Exception as e:
-                    st.error(f'載入財務健全度資料失敗: {e}')
+                    show_error(e, title='載入財務健全度資料失敗', suggestion='請檢查 FinLab API 連線狀態')
             else:
                 st.warning('FinLab API 未載入')
 
@@ -1103,7 +1284,7 @@ if selected_stock:
                     else:
                         st.warning('找不到損益表資料')
                 except Exception as e:
-                    st.error(f'載入損益表資料失敗: {e}')
+                    show_error(e, title='載入損益表資料失敗', suggestion='請檢查 FinLab API 連線狀態')
             else:
                 st.warning('FinLab API 未載入')
 
@@ -1208,7 +1389,7 @@ if selected_stock:
                     else:
                         st.warning('找不到資產負債表資料')
                 except Exception as e:
-                    st.error(f'載入資產負債表資料失敗: {e}')
+                    show_error(e, title='載入資產負債表資料失敗', suggestion='請檢查 FinLab API 連線狀態')
             else:
                 st.warning('FinLab API 未載入')
 
@@ -1292,7 +1473,7 @@ if selected_stock:
                     else:
                         st.warning('找不到現金流量資料')
                 except Exception as e:
-                    st.error(f'載入現金流量資料失敗: {e}')
+                    show_error(e, title='載入現金流量資料失敗', suggestion='請檢查 FinLab API 連線狀態')
             else:
                 st.warning('FinLab API 未載入')
 

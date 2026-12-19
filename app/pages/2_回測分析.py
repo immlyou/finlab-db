@@ -19,8 +19,14 @@ from app.components.charts import (
 )
 from config import STRATEGY_PRESETS
 from app.components.sidebar import render_sidebar_mini
+from app.components.session_manager import (
+    init_session_state, get_state, set_state, StateKeys
+)
 
 st.set_page_config(page_title='回測分析', page_icon='📊', layout='wide')
+
+# 初始化 Session State
+init_session_state()
 
 # 渲染側邊欄
 render_sidebar_mini(current_page='backtest')
@@ -49,22 +55,20 @@ strategy_options = {
     '綜合策略': {'icon': '🎯', 'desc': '多因子綜合'},
 }
 
-if 'backtest_strategy' not in st.session_state:
-    st.session_state.backtest_strategy = '價值投資'
-
 for i, (name, info) in enumerate(strategy_options.items()):
     with strategy_cols[i]:
+        current_strategy = get_state(StateKeys.BACKTEST_STRATEGY)
         if st.button(
             f"{info['icon']} {name}",
             use_container_width=True,
-            type='primary' if st.session_state.backtest_strategy == name else 'secondary',
+            type='primary' if current_strategy == name else 'secondary',
             key=f'strat_btn_{name}'
         ):
-            st.session_state.backtest_strategy = name
+            set_state(StateKeys.BACKTEST_STRATEGY, name)
             st.rerun()
         st.caption(info['desc'])
 
-strategy_type = st.session_state.backtest_strategy
+strategy_type = get_state(StateKeys.BACKTEST_STRATEGY)
 
 st.markdown('---')
 

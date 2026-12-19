@@ -15,6 +15,7 @@ from core.data_loader import get_loader, get_active_stocks
 from core.strategies import ValueStrategy, GrowthStrategy, MomentumStrategy, CompositeStrategy
 from core.risk import RiskAnalyzer
 from app.components.sidebar import render_sidebar_mini
+from app.components.error_handler import show_error, safe_execute, create_error_boundary
 
 st.set_page_config(page_title='比較分析', page_icon='📊', layout='wide')
 
@@ -48,7 +49,7 @@ try:
     stock_info = data['stock_info']
     active_stocks = get_active_stocks()
 except Exception as e:
-    st.error(f'載入數據失敗: {e}')
+    show_error(e, title='載入數據失敗', suggestion='請檢查資料來源是否正常，或嘗試重新整理頁面')
     st.stop()
 
 # 股票選項
@@ -87,50 +88,54 @@ with tab1:
             st.warning('請選擇至少 2 個策略進行比較')
         else:
             with st.spinner('正在計算策略績效...'):
-                strategy_map = {
-                    '價值投資': ValueStrategy(),
-                    '成長投資': GrowthStrategy(),
-                    '動能投資': MomentumStrategy(),
-                    '綜合策略': CompositeStrategy(),
-                }
+                try:
+                    strategy_map = {
+                        '價值投資': ValueStrategy(),
+                        '成長投資': GrowthStrategy(),
+                        '動能投資': MomentumStrategy(),
+                        '綜合策略': CompositeStrategy(),
+                    }
 
-                results = {}
-                returns_data = {}
+                    results = {}
+                    returns_data = {}
 
-                for strategy_name in strategies_to_compare:
-                    strategy = strategy_map[strategy_name]
-                    result = strategy.run(data)
+                    for strategy_name in strategies_to_compare:
+                        strategy = strategy_map[strategy_name]
+                        result = strategy.run(data)
 
-                    # 過濾活躍股票
-                    result.stocks = [s for s in result.stocks if s in active_stocks and s in close.columns]
+                        # 過濾活躍股票
+                        result.stocks = [s for s in result.stocks if s in active_stocks and s in close.columns]
 
-                    if len(result.stocks) > 0:
-                        # 計算策略報酬
-                        selected_close = close[result.stocks].tail(period_days)
-                        returns = selected_close.pct_change().mean(axis=1).dropna()
-                        cumulative = (1 + returns).cumprod()
+                        if len(result.stocks) > 0:
+                            # 計算策略報酬
+                            selected_close = close[result.stocks].tail(period_days)
+                            returns = selected_close.pct_change().mean(axis=1).dropna()
+                            cumulative = (1 + returns).cumprod()
 
-                        # 計算績效指標
-                        analyzer = RiskAnalyzer()
-                        total_return = (cumulative.iloc[-1] - 1) * 100 if len(cumulative) > 0 else 0
-                        annual_return = returns.mean() * 252 * 100
-                        volatility = returns.std() * np.sqrt(252) * 100
-                        sharpe = annual_return / volatility if volatility > 0 else 0
+                            # 計算績效指標
+                            analyzer = RiskAnalyzer()
+                            total_return = (cumulative.iloc[-1] - 1) * 100 if len(cumulative) > 0 else 0
+                            annual_return = returns.mean() * 252 * 100
+                            volatility = returns.std() * np.sqrt(252) * 100
+                            sharpe = annual_return / volatility if volatility > 0 else 0
 
-                        # 最大回撤
-                        rolling_max = cumulative.cummax()
-                        drawdown = (cumulative - rolling_max) / rolling_max
-                        max_dd = drawdown.min() * 100
+                            # 最大回撤
+                            rolling_max = cumulative.cummax()
+                            drawdown = (cumulative - rolling_max) / rolling_max
+                            max_dd = drawdown.min() * 100
 
-                        results[strategy_name] = {
-                            'stocks_count': len(result.stocks),
-                            'total_return': total_return,
-                            'annual_return': annual_return,
-                            'volatility': volatility,
-                            'sharpe_ratio': sharpe,
-                            'max_drawdown': max_dd,
-                        }
-                        returns_data[strategy_name] = cumulative
+                            results[strategy_name] = {
+                                'stocks_count': len(result.stocks),
+                                'total_return': total_return,
+                                'annual_return': annual_return,
+                                'volatility': volatility,
+                                'sharpe_ratio': sharpe,
+                                'max_drawdown': max_dd,
+                            }
+                            returns_data[strategy_name] = cumulative
+                except Exception as e:
+                    show_error(e, title='策略計算失敗', suggestion='請檢查策略設定或資料是否完整')
+                    results = {}
 
                 if results:
                     # 顯示績效比較表
@@ -151,60 +156,62 @@ with tab1:
                     # 累積報酬走勢圖
                     st.markdown('#### 📈 累積報酬走勢')
 
-                    fig = go.Figure()
+                    with create_error_boundary('累積報酬走勢圖'):
+                        fig = go.Figure()
 
-                    colors = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728']
-                    for i, (name, cumulative) in enumerate(returns_data.items()):
+                        colors = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728']
+                        for i, (name, cumulative) in enumerate(returns_data.items()):
+                            fig.add_trace(go.Scatter(
+                                x=cumulative.index,
+                                y=(cumulative - 1) * 100,
+                                name=name,
+                                mode='lines',
+                                line=dict(color=colors[i % len(colors)], width=2),
+                            ))
+
+                        # 加入大盤比較
+                        benchmark_period = benchmark.tail(period_days)
+                        benchmark_norm = benchmark_period / benchmark_period.iloc[0]
                         fig.add_trace(go.Scatter(
-                            x=cumulative.index,
-                            y=(cumulative - 1) * 100,
-                            name=name,
+                            x=benchmark_norm.index,
+                            y=(benchmark_norm - 1) * 100,
+                            name='大盤',
                             mode='lines',
-                            line=dict(color=colors[i % len(colors)], width=2),
+                            line=dict(color='gray', width=1, dash='dash'),
                         ))
 
-                    # 加入大盤比較
-                    benchmark_period = benchmark.tail(period_days)
-                    benchmark_norm = benchmark_period / benchmark_period.iloc[0]
-                    fig.add_trace(go.Scatter(
-                        x=benchmark_norm.index,
-                        y=(benchmark_norm - 1) * 100,
-                        name='大盤',
-                        mode='lines',
-                        line=dict(color='gray', width=1, dash='dash'),
-                    ))
+                        fig.update_layout(
+                            title=f'{compare_period} 累積報酬比較',
+                            xaxis_title='日期',
+                            yaxis_title='累積報酬 (%)',
+                            height=450,
+                            hovermode='x unified',
+                        )
 
-                    fig.update_layout(
-                        title=f'{compare_period} 累積報酬比較',
-                        xaxis_title='日期',
-                        yaxis_title='累積報酬 (%)',
-                        height=450,
-                        hovermode='x unified',
-                    )
-
-                    st.plotly_chart(fig, use_container_width=True)
+                        st.plotly_chart(fig, use_container_width=True)
 
                     # 風險報酬散佈圖
                     st.markdown('#### 🎯 風險報酬分析')
 
-                    scatter_df = comparison_df[['年化報酬%', '波動率%', 'Sharpe']].astype(float)
-                    scatter_df['策略'] = scatter_df.index
+                    with create_error_boundary('風險報酬散佈圖'):
+                        scatter_df = comparison_df[['年化報酬%', '波動率%', 'Sharpe']].astype(float)
+                        scatter_df['策略'] = scatter_df.index
 
-                    fig_scatter = px.scatter(
-                        scatter_df,
-                        x='波動率%',
-                        y='年化報酬%',
-                        text='策略',
-                        size='Sharpe',
-                        color='Sharpe',
-                        color_continuous_scale='RdYlGn',
-                        title='風險報酬散佈圖 (圓點大小 = Sharpe Ratio)'
-                    )
+                        fig_scatter = px.scatter(
+                            scatter_df,
+                            x='波動率%',
+                            y='年化報酬%',
+                            text='策略',
+                            size='Sharpe',
+                            color='Sharpe',
+                            color_continuous_scale='RdYlGn',
+                            title='風險報酬散佈圖 (圓點大小 = Sharpe Ratio)'
+                        )
 
-                    fig_scatter.update_traces(textposition='top center')
-                    fig_scatter.update_layout(height=400)
+                        fig_scatter.update_traces(textposition='top center')
+                        fig_scatter.update_layout(height=400)
 
-                    st.plotly_chart(fig_scatter, use_container_width=True)
+                        st.plotly_chart(fig_scatter, use_container_width=True)
 
                 else:
                     st.warning('無法計算策略績效，請檢查數據')

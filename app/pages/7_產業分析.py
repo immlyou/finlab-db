@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from core.data_loader import get_loader, get_active_stocks
 from app.components.sidebar import render_sidebar_mini
+from app.components.error_handler import show_error, safe_execute, create_error_boundary
 
 st.set_page_config(page_title='產業分析', page_icon='🏭', layout='wide')
 
@@ -35,7 +36,7 @@ def load_data():
 try:
     data = load_data()
 except Exception as e:
-    st.error(f'載入數據失敗: {e}')
+    show_error(e, title='載入數據失敗', suggestion='請檢查資料來源是否正常，或嘗試重新整理頁面')
     st.stop()
 
 close = data['close']
@@ -159,61 +160,63 @@ st.subheader('📊 產業報酬分佈')
 import plotly.express as px
 import plotly.graph_objects as go
 
-# 長條圖
-fig_bar = px.bar(
-    ranking_df.head(20),
-    x='產業',
-    y='報酬率',
-    color='報酬率',
-    color_continuous_scale=['red', 'yellow', 'green'],
-    title=f'產業報酬率排行 ({period})',
-)
+with create_error_boundary('產業報酬分佈圖'):
+    # 長條圖
+    fig_bar = px.bar(
+        ranking_df.head(20),
+        x='產業',
+        y='報酬率',
+        color='報酬率',
+        color_continuous_scale=['red', 'yellow', 'green'],
+        title=f'產業報酬率排行 ({period})',
+    )
 
-fig_bar.update_layout(
-    xaxis_tickangle=-45,
-    height=400,
-    yaxis_tickformat='.1%',
-)
+    fig_bar.update_layout(
+        xaxis_tickangle=-45,
+        height=400,
+        yaxis_tickformat='.1%',
+    )
 
-st.plotly_chart(fig_bar, use_container_width=True)
+    st.plotly_chart(fig_bar, use_container_width=True)
 
 st.markdown('---')
 
 # ========== 產業風險報酬分析 ==========
 st.subheader('⚖️ 風險報酬分析')
 
-fig_scatter = px.scatter(
-    ranking_df,
-    x='波動率',
-    y='報酬率',
-    size='股票數',
-    color='報酬率',
-    color_continuous_scale=['red', 'yellow', 'green'],
-    hover_name='產業',
-    title='產業風險報酬散佈圖',
-)
+with create_error_boundary('風險報酬散佈圖'):
+    fig_scatter = px.scatter(
+        ranking_df,
+        x='波動率',
+        y='報酬率',
+        size='股票數',
+        color='報酬率',
+        color_continuous_scale=['red', 'yellow', 'green'],
+        hover_name='產業',
+        title='產業風險報酬散佈圖',
+    )
 
-fig_scatter.update_layout(
-    xaxis_title='波動率 (年化)',
-    yaxis_title='報酬率',
-    xaxis_tickformat='.1%',
-    yaxis_tickformat='.1%',
-    height=500,
-)
+    fig_scatter.update_layout(
+        xaxis_title='波動率 (年化)',
+        yaxis_title='報酬率',
+        xaxis_tickformat='.1%',
+        yaxis_tickformat='.1%',
+        height=500,
+    )
 
-# 加入象限線
-avg_return = ranking_df['報酬率'].mean()
-avg_vol = ranking_df['波動率'].mean()
+    # 加入象限線
+    avg_return = ranking_df['報酬率'].mean()
+    avg_vol = ranking_df['波動率'].mean()
 
-fig_scatter.add_hline(y=avg_return, line_dash='dash', line_color='gray')
-fig_scatter.add_vline(x=avg_vol, line_dash='dash', line_color='gray')
+    fig_scatter.add_hline(y=avg_return, line_dash='dash', line_color='gray')
+    fig_scatter.add_vline(x=avg_vol, line_dash='dash', line_color='gray')
 
-fig_scatter.add_annotation(x=avg_vol * 0.6, y=avg_return * 2, text='低風險高報酬', showarrow=False)
-fig_scatter.add_annotation(x=avg_vol * 1.5, y=avg_return * 2, text='高風險高報酬', showarrow=False)
-fig_scatter.add_annotation(x=avg_vol * 0.6, y=-avg_return, text='低風險低報酬', showarrow=False)
-fig_scatter.add_annotation(x=avg_vol * 1.5, y=-avg_return, text='高風險低報酬', showarrow=False)
+    fig_scatter.add_annotation(x=avg_vol * 0.6, y=avg_return * 2, text='低風險高報酬', showarrow=False)
+    fig_scatter.add_annotation(x=avg_vol * 1.5, y=avg_return * 2, text='高風險高報酬', showarrow=False)
+    fig_scatter.add_annotation(x=avg_vol * 0.6, y=-avg_return, text='低風險低報酬', showarrow=False)
+    fig_scatter.add_annotation(x=avg_vol * 1.5, y=-avg_return, text='高風險低報酬', showarrow=False)
 
-st.plotly_chart(fig_scatter, use_container_width=True)
+    st.plotly_chart(fig_scatter, use_container_width=True)
 
 st.markdown('---')
 
@@ -231,39 +234,40 @@ selected_industries = st.multiselect(
 )
 
 if selected_industries:
-    fig_line = go.Figure()
+    with create_error_boundary('產業走勢比較圖'):
+        fig_line = go.Figure()
 
-    for industry in selected_industries:
-        if industry in industry_returns:
-            cumulative = industry_returns[industry]['cumulative']
-            fig_line.add_trace(go.Scatter(
-                x=cumulative.index,
-                y=(cumulative - 1) * 100,
-                name=industry,
-                mode='lines',
-            ))
+        for industry in selected_industries:
+            if industry in industry_returns:
+                cumulative = industry_returns[industry]['cumulative']
+                fig_line.add_trace(go.Scatter(
+                    x=cumulative.index,
+                    y=(cumulative - 1) * 100,
+                    name=industry,
+                    mode='lines',
+                ))
 
-    # 加入大盤
-    benchmark_period = benchmark.tail(period_days)
-    benchmark_return = benchmark_period / benchmark_period.iloc[0] - 1
+        # 加入大盤
+        benchmark_period = benchmark.tail(period_days)
+        benchmark_return = benchmark_period / benchmark_period.iloc[0] - 1
 
-    fig_line.add_trace(go.Scatter(
-        x=benchmark_return.index,
-        y=benchmark_return.values * 100,
-        name='大盤',
-        mode='lines',
-        line=dict(color='black', width=2, dash='dash'),
-    ))
+        fig_line.add_trace(go.Scatter(
+            x=benchmark_return.index,
+            y=benchmark_return.values * 100,
+            name='大盤',
+            mode='lines',
+            line=dict(color='black', width=2, dash='dash'),
+        ))
 
-    fig_line.update_layout(
-        title='產業累積報酬比較',
-        xaxis_title='日期',
-        yaxis_title='累積報酬 (%)',
-        hovermode='x unified',
-        height=400,
-    )
+        fig_line.update_layout(
+            title='產業累積報酬比較',
+            xaxis_title='日期',
+            yaxis_title='累積報酬 (%)',
+            hovermode='x unified',
+            height=400,
+        )
 
-    st.plotly_chart(fig_line, use_container_width=True)
+        st.plotly_chart(fig_line, use_container_width=True)
 
 st.markdown('---')
 

@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from core.data_loader import get_loader, get_active_stocks
 from app.components.sidebar import render_sidebar_mini
+from app.components.error_handler import show_error, safe_execute, create_error_boundary
 
 st.set_page_config(page_title='財報分析', page_icon='📑', layout='wide')
 
@@ -49,7 +50,7 @@ try:
     stock_info = data['stock_info']
     active_stocks = get_active_stocks()
 except Exception as e:
-    st.error(f'載入數據失敗: {e}')
+    show_error(e, title='載入數據失敗', suggestion='請檢查資料來源是否正常，或嘗試重新整理頁面')
     st.stop()
 
 # 股票選擇
@@ -425,59 +426,63 @@ with tab4:
 
     if st.button('執行選股', type='primary', key='value_screening'):
         with st.spinner('選股中...'):
-            selected_stocks = []
+            try:
+                selected_stocks = []
 
-            for stock_id in active_stocks:
-                # 檢查本益比
-                if pe_ratio is not None and stock_id in pe_ratio.columns:
-                    pe = pe_ratio[stock_id].dropna().iloc[-1] if len(pe_ratio[stock_id].dropna()) > 0 else None
-                    if pe is None or pe > max_pe or pe <= 0:
+                for stock_id in active_stocks:
+                    # 檢查本益比
+                    if pe_ratio is not None and stock_id in pe_ratio.columns:
+                        pe = pe_ratio[stock_id].dropna().iloc[-1] if len(pe_ratio[stock_id].dropna()) > 0 else None
+                        if pe is None or pe > max_pe or pe <= 0:
+                            continue
+                    else:
                         continue
-                else:
-                    continue
 
-                # 檢查股價淨值比
-                if pb_ratio is not None and stock_id in pb_ratio.columns:
-                    pb = pb_ratio[stock_id].dropna().iloc[-1] if len(pb_ratio[stock_id].dropna()) > 0 else None
-                    if pb is None or pb > max_pb or pb <= 0:
+                    # 檢查股價淨值比
+                    if pb_ratio is not None and stock_id in pb_ratio.columns:
+                        pb = pb_ratio[stock_id].dropna().iloc[-1] if len(pb_ratio[stock_id].dropna()) > 0 else None
+                        if pb is None or pb > max_pb or pb <= 0:
+                            continue
+                    else:
                         continue
-                else:
-                    continue
 
-                # 檢查殖利率
-                if dividend_yield is not None and stock_id in dividend_yield.columns:
-                    dy = dividend_yield[stock_id].dropna().iloc[-1] if len(dividend_yield[stock_id].dropna()) > 0 else None
-                    if dy is None or dy < min_yield:
+                    # 檢查殖利率
+                    if dividend_yield is not None and stock_id in dividend_yield.columns:
+                        dy = dividend_yield[stock_id].dropna().iloc[-1] if len(dividend_yield[stock_id].dropna()) > 0 else None
+                        if dy is None or dy < min_yield:
+                            continue
+                    else:
                         continue
-                else:
-                    continue
 
-                # 檢查營收年增率
-                if revenue_yoy is not None and stock_id in revenue_yoy.columns:
-                    yoy = revenue_yoy[stock_id].dropna().iloc[-1] if len(revenue_yoy[stock_id].dropna()) > 0 else None
-                    if yoy is None or yoy < min_yoy:
-                        continue
-                else:
-                    yoy = None
+                    # 檢查營收年增率
+                    if revenue_yoy is not None and stock_id in revenue_yoy.columns:
+                        yoy = revenue_yoy[stock_id].dropna().iloc[-1] if len(revenue_yoy[stock_id].dropna()) > 0 else None
+                        if yoy is None or yoy < min_yoy:
+                            continue
+                    else:
+                        yoy = None
 
-                # 收盤價
-                price = None
-                if close is not None and stock_id in close.columns:
-                    price = close[stock_id].dropna().iloc[-1] if len(close[stock_id].dropna()) > 0 else None
+                    # 收盤價
+                    price = None
+                    if close is not None and stock_id in close.columns:
+                        price = close[stock_id].dropna().iloc[-1] if len(close[stock_id].dropna()) > 0 else None
 
-                # 股票名稱
-                info = stock_info[stock_info['stock_id'] == stock_id]
-                name = info['name'].values[0] if len(info) > 0 else ''
+                    # 股票名稱
+                    info = stock_info[stock_info['stock_id'] == stock_id]
+                    name = info['name'].values[0] if len(info) > 0 else ''
 
-                selected_stocks.append({
-                    '股票代碼': stock_id,
-                    '股票名稱': name,
-                    '收盤價': price,
-                    '本益比': pe,
-                    '股價淨值比': pb,
-                    '殖利率(%)': dy,
-                    '營收YoY(%)': yoy,
-                })
+                    selected_stocks.append({
+                        '股票代碼': stock_id,
+                        '股票名稱': name,
+                        '收盤價': price,
+                        '本益比': pe,
+                        '股價淨值比': pb,
+                        '殖利率(%)': dy,
+                        '營收YoY(%)': yoy,
+                    })
+            except Exception as e:
+                show_error(e, title='價值選股失敗', suggestion='請檢查篩選條件或資料是否完整')
+                selected_stocks = []
 
             if selected_stocks:
                 df = pd.DataFrame(selected_stocks)
